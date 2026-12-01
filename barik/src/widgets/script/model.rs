@@ -171,6 +171,12 @@ impl Item {
     }
 }
 
+impl Item {
+    pub fn pulses(&self) -> bool {
+        self.animation == Some(Animation::Pulse)
+    }
+}
+
 /// Parses one document, `{"items": [...]}`. Unknown or mistyped optional fields fall back
 /// to their defaults, so one odd value does not blank the whole widget.
 pub fn parse_document(data: &[u8], home: &str) -> Result<Vec<Item>, String> {

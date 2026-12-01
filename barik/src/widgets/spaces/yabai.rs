@@ -45,13 +45,16 @@ pub fn assemble(spaces_json: &[u8], windows_json: &[u8]) -> Option<Vec<Space>> {
                 id: w.id,
                 title: w.title.unwrap_or_else(|| "Unnamed".into()),
                 app_name: w.app,
+                bundle_id: None,
                 is_focused: w.has_focus,
             };
             (w.space.to_string(), w.stack_index.unwrap_or(0), window)
         })
         .collect();
     windows.sort_by_key(|(_, stack, _)| *stack);
-    Some(group_windows(spaces, windows.into_iter().map(|(ws, _, w)| (ws, w))))
+    let mut spaces = group_windows(spaces, windows.into_iter().map(|(ws, _, w)| (ws, w)));
+    spaces.retain(|s| !s.windows.is_empty());
+    Some(spaces)
 }
 
 fn decode<T: for<'de> Deserialize<'de>>(data: &[u8], what: &str) -> Option<T> {

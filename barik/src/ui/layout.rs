@@ -103,7 +103,8 @@ fn is_flex(node: &Node, axis: Axis) -> bool {
         | Node::Scope { child, .. }
         | Node::Tooltip { child, .. }
         | Node::SecondaryTap { child, .. }
-        | Node::Animate { child, .. } => is_flex(child, axis),
+        | Node::Effect { child, .. }
+        | Node::Behind { child, .. } => is_flex(child, axis),
         Node::Fraction { child, .. } => is_flex(child, axis),
         _ => false,
     }
@@ -174,7 +175,8 @@ fn measure_node(node: &Node, p: Size, m: &Sizer) -> Size {
         | Node::Scope { child, .. }
         | Node::Tooltip { child, .. }
         | Node::SecondaryTap { child, .. }
-        | Node::Animate { child, .. } => size_of(child, p, m),
+        | Node::Effect { child, .. }
+        | Node::Behind { child, .. } => size_of(child, p, m),
     }
 }
 
@@ -371,10 +373,14 @@ fn place(node: &Node, r: Rect, cx: &mut Cx) {
             cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope, secondary: true });
             place(child, r, cx);
         }
-        Node::Animate { animation, child } => {
-            cx.scene.draws.push(Draw::BeginAnimation { rect: r, animation: *animation });
+        Node::Behind { background, child } => {
+            place(background, r, cx);
             place(child, r, cx);
-            cx.scene.draws.push(Draw::EndAnimation);
+        }
+        Node::Effect { effect, child } => {
+            cx.scene.draws.push(Draw::BeginEffect { rect: r, effect: *effect });
+            place(child, r, cx);
+            cx.scene.draws.push(Draw::EndEffect);
         }
         Node::Tooltip { text, child } => {
             let rect = cx.clipped(r);

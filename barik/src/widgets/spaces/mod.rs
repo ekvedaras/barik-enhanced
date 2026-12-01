@@ -15,6 +15,8 @@ use crate::config::{get_bool, get_i64, get_str_list};
 use crate::perf::{self, Source};
 use crate::poll::Poller;
 use runner::{Breaker, Cli};
+use super::script::{self, ScriptItem, ScriptItemColor};
+use crate::events::{self, Subscription};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
@@ -24,6 +26,8 @@ pub struct Window {
     pub id: i64,
     pub title: String,
     pub app_name: Option<String>,
+    /// Finds the icon of apps whose process name differs from the app name (Zen runs as "zen").
+    pub bundle_id: Option<String>,
     pub is_focused: bool,
 }
 
@@ -34,8 +38,8 @@ pub struct Space {
     pub windows: Vec<Window>,
 }
 
-/// Appends each `(space id, window)` to its space, keeping window order, and
-/// drops spaces left without windows. Unknown space ids are ignored.
+/// Appends each `(space id, window)` to its space, keeping window order.
+/// Unknown space ids are ignored; [`arrange`] decides which spaces show.
 fn group_windows(mut spaces: Vec<Space>, windows: impl IntoIterator<Item = (String, Window)>) -> Vec<Space> {
     let mut index: HashMap<String, usize> = HashMap::new();
     for (i, s) in spaces.iter().enumerate() {
@@ -46,8 +50,17 @@ fn group_windows(mut spaces: Vec<Space>, windows: impl IntoIterator<Item = (Stri
             spaces[i].windows.push(w);
         }
     }
-    spaces.retain(|s| !s.windows.is_empty());
     spaces
+}
+
+/// `space.order` comes first, the rest alphabetically. Spaces without windows
+/// show only with `space.show-empty`, or while focused.
+fn arrange(spaces: &[Space], settings: &Settings) -> Vec<Space> {
+    let rank = |s: &Space| settings.order.iter().position(|id| *id == s.id).unwrap_or(settings.order.len());
+    let mut shown: Vec<Space> =
+        spaces.iter().filter(|s| settings.show_empty || !s.windows.is_empty() || s.is_focused).cloned().collect();
+    shown.sort_by(|a, b| (rank(a), &a.id).cmp(&(rank(b), &b.id)));
+    shown
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,8 +210,7 @@ impl Engine {
             provider.handle(req);
         }
         // On failure the last good spaces stay visible, as in the Swift app.
-        if let Some(mut spaces) = provider.spaces() {
-            spaces.sort_by(|a, b| a.id.cmp(&b.id));
+        if let Some(spaces) = provider.spaces() {
             self.state.set(spaces);
         }
     }
@@ -210,6 +222,8 @@ struct Settings {
     show_title: bool,
     title_max_length: i64,
     always_display_app_name_for: Vec<String>,
+    order: Vec<String>,
+    show_empty: bool,
 }
 
 impl Settings {
@@ -219,6 +233,8 @@ impl Settings {
             show_title: get_bool(cfg, "window.show-title").unwrap_or(true),
             title_max_length: get_i64(cfg, "window.title.max-length").unwrap_or(50),
             always_display_app_name_for: get_str_list(cfg, "window.title.always-display-app-name-for"),
+            order: get_str_list(cfg, "space.order"),
+            show_empty: get_bool(cfg, "space.show-empty").unwrap_or(false),
         }
     }
 }
@@ -248,50 +264,88 @@ fn gap(w: f64) -> Node {
     Node::Empty.width(w)
 }
 
+const ICON_SIZE: f64 = 16.0;
+
 fn window_view(space: &Space, window: &Window, settings: &Settings, cx: &Ctx) -> Node {
     let space_focused = space.windows.iter().any(|w| w.is_focused);
     let dimmed = space_focused && !window.is_focused;
-    let icon = match &window.app_name {
-        // shortcut: no image opacity in the view tree, so unfocused icons in the focused space are not dimmed.
-        Some(app) => image(ImageSrc::AppIcon(app.clone()), 21.0, 21.0),
-        None => symbol("questionmark.circle")
-            .size(19.0)
-            .color(cx.theme.foreground.opacity(if dimmed { 0.5 } else { 1.0 }))
-            .frame(21.0, 21.0),
+    let icon = match (&window.bundle_id, &window.app_name) {
+        (Some(id), name) if !id.is_empty() => image(
+            ImageSrc::BundleIcon { bundle_id: id.clone(), app_name: name.clone() },
+            ICON_SIZE,
+            ICON_SIZE,
+        ),
+        (_, Some(app)) => image(ImageSrc::AppIcon(app.clone()), ICON_SIZE, ICON_SIZE),
+        _ => symbol("questionmark.circle").size(14.0).frame(ICON_SIZE, ICON_SIZE),
     };
     let title = window_label(space, window, settings);
     let title_view = if window.is_focused && !title.is_empty() && settings.show_title {
-        hstack(8.0, vec![text(title).weight(Weight::Semibold), gap(5.0)])
+        text(title).size(13.0)
     } else {
         Node::Empty
     };
     let selected = !settings.show_title && window.is_focused;
-    hstack(8.0, vec![icon, title_view])
+    hstack(4.0, vec![icon.opacity(if dimmed { 0.5 } else { 1.0 }), title_view])
         .pad(2.0)
-        .bg(if selected { cx.theme.selected } else { Color::CLEAR }, Shape::Rounded(8.0))
-        .height(30.0)
+        .bg(if selected { cx.theme.selected } else { Color::CLEAR }, Shape::Rounded(4.0))
         .msg("window", Arg::Str(format!("{}:{}", window.id, space.id)))
 }
 
+/// Items of a `script.<name>` widget configured with `space = "<id>"`.
+fn badge_view(item: &ScriptItem, cx: &Ctx) -> Node {
+    let primary = cx.theme.foreground;
+    let tint = item.color.map(|c| script::color(c, cx.theme, primary));
+    let mut cells = Vec::new();
+    if let Some(icon) = &item.icon {
+        cells.push(script::icon_view(icon, script::BarStyle::ICON_SIZE, Weight::Regular).color(tint.unwrap_or(primary)));
+    }
+    if let Some(label) = &item.label {
+        let dim = item.color == Some(ScriptItemColor::Secondary);
+        cells.push(text(label.clone()).size(13.0).color(if dim { primary.opacity(0.5) } else { primary }));
+    }
+    let n = hstack(3.0, cells).pad_edges(0.0, 0.0, 0.0, 5.0);
+    match &item.tooltip {
+        Some(t) => n.tooltip(t.clone()),
+        None => n,
+    }
+}
+
 fn space_view(space: &Space, settings: &Settings, cx: &Ctx) -> Node {
+    let style = script::BarStyle::new(cx);
     let focused = space.is_focused || space.windows.iter().any(|w| w.is_focused);
     let compact = cx.bar_height() < 30.0;
-    let mut row = vec![gap(10.0)];
+    let badges = script::space_badges(&space.id);
+    let mut row = vec![gap(script::BarStyle::PILL_PADDING)];
     if settings.show_key {
-        row.push(text(space.id.clone()).weight(Weight::Semibold).min_w(15.0));
+        row.push(text(space.id.clone()).size(13.0).min_w(10.0));
         row.push(gap(5.0));
     }
+    row.extend(badges.iter().map(|b| badge_view(b, cx)));
     row.push(hstack(2.0, space.windows.iter().map(|w| window_view(space, w, settings, cx)).collect()));
-    row.push(gap(10.0));
+    row.push(gap(script::BarStyle::PILL_PADDING));
     let (fill, shape) = if compact {
         (if focused { cx.theme.no_active } else { Color::CLEAR }, Shape::Rect)
     } else {
-        (if focused { cx.theme.active } else { cx.theme.no_active }, Shape::Rounded(8.0))
+        (if focused { cx.theme.active } else { cx.theme.no_active }, Shape::Rounded(style.radius))
     };
-    hstack(0.0, row).height(30.0).bg(fill, shape).msg("space", Arg::Str(space.id.clone()))
+    let mut pill = hstack(0.0, row).height(style.pill_height);
+    // A badge with `animation = "pulse"` pulses the whole pill in its colour, like SketchyBar's blinking workspace.
+    if let Some(item) = badges.iter().find(|b| b.pulses()) {
+        let c = item.color.map_or(cx.theme.accent, |c| script::color(c, cx.theme, cx.theme.foreground));
+        pill = pill.behind(shape_node(shape, c).animate(Animation::Blink));
+    }
+    pill.bg(fill, shape).msg("space", Arg::Str(space.id.clone()))
 }
 
+fn shape_node(s: Shape, fill: Color) -> Node {
+    Node::Shape { shape: s, fill, stroke: None, w: None, h: None }
+}
+
+/// Pushed by AeroSpace's `exec-on-workspace-change` through `barik trigger`.
+const WORKSPACE_CHANGE_EVENT: &str = "aerospace_workspace_change";
+
 struct SpacesWidget {
+    _refresh_on: Subscription,
     state: Shared<Vec<Space>>,
     settings: Settings,
     requests: Sender<Request>,
@@ -312,14 +366,20 @@ pub fn create(cfg: &Table, root: &Config) -> Box<dyn Widget> {
         state: state.clone(),
     };
     let poller = Poller::spawn("spaces", || perf::interval(Source::Spaces), move || engine.tick());
-    Box::new(SpacesWidget { state, settings: Settings::from(cfg), requests: tx, poller })
+    let poker = poller.poker();
+    let refresh_on = events::subscribe(move |e| {
+        if e == WORKSPACE_CHANGE_EVENT || e == events::APPS_CHANGED {
+            poker.poke();
+        }
+    });
+    Box::new(SpacesWidget { _refresh_on: refresh_on, state, settings: Settings::from(cfg), requests: tx, poller })
 }
 
 impl Widget for SpacesWidget {
     fn view(&self, cx: &Ctx) -> Node {
-        let spaces = self.state.lock();
+        let spaces = arrange(&self.state.lock(), &self.settings);
         let items = spaces.iter().map(|s| space_view(s, &self.settings, cx)).collect();
-        let content = hstack(if cx.bar_height() < 30.0 { 0.0 } else { 8.0 }, items);
+        let content = hstack(if cx.bar_height() < 30.0 { 0.0 } else { script::BarStyle::PILL_SPACING }, items);
         bar_item_padded(content, cx, 5.0).fg(cx.theme.foreground)
     }
 
@@ -345,7 +405,7 @@ mod tests {
     use crate::ui::tests::FakeMeasure;
 
     fn win(id: i64, app: Option<&str>, title: &str, focused: bool) -> Window {
-        Window { id, title: title.into(), app_name: app.map(Into::into), is_focused: focused }
+        Window { id, title: title.into(), app_name: app.map(Into::into), bundle_id: None, is_focused: focused }
     }
 
     fn settings() -> Settings {
@@ -356,7 +416,14 @@ mod tests {
     fn settings_defaults_and_config_keys() {
         assert_eq!(
             settings(),
-            Settings { show_key: true, show_title: true, title_max_length: 50, always_display_app_name_for: vec![] }
+            Settings {
+                show_key: true,
+                show_title: true,
+                title_max_length: 50,
+                always_display_app_name_for: vec![],
+                order: vec![],
+                show_empty: false
+            }
         );
         let cfg: Table = r#"
             space.show-key = false
@@ -372,9 +439,26 @@ mod tests {
                 show_key: false,
                 show_title: false,
                 title_max_length: 12,
-                always_display_app_name_for: vec!["Safari".into()]
+                always_display_app_name_for: vec!["Safari".into()],
+                order: vec![],
+                show_empty: false
             }
         );
+    }
+
+    #[test]
+    fn arrange_puts_configured_order_first_and_hides_empty_unfocused_spaces() {
+        let space = |id: &str, windows: usize, focused: bool| Space {
+            id: id.into(),
+            is_focused: focused,
+            windows: (0..windows as i64).map(|i| win(i, None, "w", false)).collect(),
+        };
+        let spaces = vec![space("B", 1, false), space("T", 1, false), space("A", 1, false), space("X", 0, false), space("Z", 0, true)];
+        let s = Settings { order: vec!["T".into(), "A".into()], ..settings() };
+        let ids = |v: Vec<Space>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(arrange(&spaces, &s)), vec!["T", "A", "B", "Z"]);
+        let all = Settings { show_empty: true, ..s };
+        assert_eq!(ids(arrange(&spaces, &all)), vec!["T", "A", "B", "X", "Z"]);
     }
 
     #[test]
@@ -424,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn grouping_keeps_order_and_drops_empty_and_unknown() {
+    fn grouping_keeps_order_and_empty_spaces_and_drops_unknown() {
         let spaces = vec![
             Space { id: "a".into(), is_focused: false, windows: vec![] },
             Space { id: "b".into(), is_focused: true, windows: vec![] },
@@ -437,8 +521,9 @@ mod tests {
                 ("b".into(), win(1, None, "w", false)),
             ],
         );
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].windows.iter().map(|w| w.id).collect::<Vec<_>>(), vec![2, 1]);
+        assert_eq!(out.len(), 2);
+        assert!(out[0].windows.is_empty());
+        assert_eq!(out[1].windows.iter().map(|w| w.id).collect::<Vec<_>>(), vec![2, 1]);
     }
 
     #[test]
@@ -460,8 +545,8 @@ mod tests {
         };
         let node = space_view(&space, &settings(), &cx);
         let scene = render(&node, &FakeMeasure, Size::new(INF, 30.0), &ScrollOffsets::new(), Color::WHITE);
-        // 10 + key 15 (min) + 5 + [2+21+8+(Safari 42 + 8 + 5)+2] + 2 + [2+21+2] + 10
-        assert_eq!(scene.size, Size::new(10.0 + 15.0 + 5.0 + 88.0 + 2.0 + 25.0 + 10.0, 30.0));
+        // 8 + key 10 (min) + 5 + [2+16+4+(Safari 42)+2] + 2 + [2+16+2] + 8, in a 26pt pill
+        assert_eq!(scene.size, Size::new(8.0 + 10.0 + 5.0 + 66.0 + 2.0 + 20.0 + 8.0, 26.0));
         let actions: Vec<_> = scene.hits.iter().map(|h| h.action.clone()).collect();
         assert_eq!(
             actions,

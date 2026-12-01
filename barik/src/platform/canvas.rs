@@ -4,7 +4,7 @@
 
 use crate::theme::Color;
 use crate::ui::{
-    Action, Align, Animation, Design, Draw, Font, Hit, ImageSrc, Measure, Rect, Scene, Shape, Size, Weight,
+    Action, Align, Animation, Design, Draw, Effect, Font, Hit, ImageSrc, Measure, Rect, Scene, Shape, Size, Weight,
 };
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2_core_graphics::CGContext;
@@ -21,7 +21,7 @@ use objc2_app_kit::{
     NSParagraphStyleAttributeName, NSStringDrawingOptions, NSTextAlignment, NSView, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSZeroRect,
+    NSAttributedString, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSZeroRect,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -223,7 +223,7 @@ const ICON_CACHE_LIMIT: usize = 256;
 const ICON_MISS_RETRY: Duration = Duration::from_secs(10);
 
 type FontKey = (u64, Weight, Design);
-type SymbolKey = (String, u64, Weight, [u64; 4]);
+type SymbolKey = (String, u64, Weight);
 /// Decoded image keyed by its bytes' address; holding the `Arc` keeps that address unique.
 /// Icon (or a miss) and when it was looked up.
 type AppIcon = (Option<Retained<NSImage>>, Instant);
@@ -286,13 +286,10 @@ fn attributed(text: &str, f: &Font, color: Color, lines: u16, align: Align) -> R
     }
 }
 
-fn symbol_image(name: &str, size: f64, weight: Weight, color: Color) -> Option<Retained<NSImage>> {
-    let key = (
-        name.to_owned(),
-        size.to_bits(),
-        weight,
-        [color.r.to_bits(), color.g.to_bits(), color.b.to_bits(), color.a.to_bits()],
-    );
+/// Monochrome, like SwiftUI's default for `foregroundStyle`: inner marks (the tick in
+/// `checkmark.circle.fill`) stay cut out. [`draw_tinted`] colours it.
+fn symbol_image(name: &str, size: f64, weight: Weight) -> Option<Retained<NSImage>> {
+    let key = (name.to_owned(), size.to_bits(), weight);
     SYMBOLS.with(|c| {
         let mut c = c.borrow_mut();
         if let Some(img) = c.get(&key) {
@@ -304,15 +301,26 @@ fn symbol_image(name: &str, size: f64, weight: Weight, color: Color) -> Option<R
         let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
             .and_then(|img| {
                 let sized = NSImageSymbolConfiguration::configurationWithPointSize_weight(size, ns_weight(weight));
-                let colored =
-                    NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_retained_slice(&[
-                        ns_color(color),
-                    ]));
-                img.imageWithSymbolConfiguration(&sized.configurationByApplyingConfiguration(&colored))
+                img.imageWithSymbolConfiguration(
+                    &sized.configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationPreferringMonochrome()),
+                )
             });
         c.insert(key, img.clone());
         img
     })
+}
+
+fn draw_tinted(img: &NSImage, r: Rect, color: Color) {
+    let Some(ctx) = NSGraphicsContext::currentContext() else { return };
+    let cg = ctx.CGContext();
+    save();
+    unsafe { CGContext::begin_transparency_layer(Some(&cg), None) };
+    draw_image(img, r, 0.0);
+    ctx.setCompositingOperation(NSCompositingOperation::SourceAtop);
+    ns_color(color).setFill();
+    NSBezierPath::bezierPathWithRect(ns_rect(r)).fill();
+    CGContext::end_transparency_layer(Some(&cg));
+    restore();
 }
 
 fn data_image(bytes: &Arc<Vec<u8>>) -> Option<Retained<NSImage>> {
@@ -419,7 +427,7 @@ impl Measure for AppKitMeasure {
     }
 
     fn symbol(&self, name: &str, size: f64, weight: Weight) -> Size {
-        symbol_image(name, size, weight, Color::WHITE).map_or(Size::default(), |img| {
+        symbol_image(name, size, weight).map_or(Size::default(), |img| {
             let s = img.size();
             Size::new(s.width, s.height)
         })
@@ -473,15 +481,17 @@ pub fn draw_scene(scene: &Scene) {
                 s.drawWithRect_options_context(ns_rect(*rect), opts, None);
             }
             Draw::Symbol { rect, name, size, weight, color } => {
-                if let Some(img) = symbol_image(name, *size, *weight, *color) {
-                    draw_image(&img, *rect, 0.0);
+                if let Some(img) = symbol_image(name, *size, *weight) {
+                    draw_tinted(&img, *rect, *color);
                 }
             }
             Draw::Image { rect, src, radius } => {
                 let img = match src {
                     ImageSrc::Bytes(b) => data_image(b),
                     ImageSrc::AppIcon(name) => app_icon(name),
-                    ImageSrc::BundleIcon(id) => bundle_icon(id),
+                    ImageSrc::BundleIcon { bundle_id, app_name } => {
+                        bundle_icon(bundle_id).or_else(|| app_name.as_deref().and_then(app_icon))
+                    }
                     ImageSrc::File(path) => file_image(path),
                 };
                 if let Some(img) = img {
@@ -509,8 +519,8 @@ pub fn draw_scene(scene: &Scene) {
                 NSBezierPath::bezierPathWithRect(ns_rect(*r)).addClip();
             }
             Draw::Unclip => restore(),
-            Draw::BeginAnimation { rect, animation } => begin_animation(*rect, *animation),
-            Draw::EndAnimation => end_animation(),
+            Draw::BeginEffect { rect, effect } => begin_effect(*rect, *effect),
+            Draw::EndEffect => end_effect(),
         }
     }
 }
@@ -548,21 +558,31 @@ fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-fn begin_animation(r: Rect, animation: Animation) {
+fn begin_effect(r: Rect, effect: Effect) {
     save();
-    if reduce_motion() {
+    let opacity = |cg: &CGContext, a: f64| {
+        CGContext::set_alpha(Some(cg), a);
+        unsafe { CGContext::begin_transparency_layer(Some(cg), None) };
+        LAYER_STACK.with(|n| n.set((n.get() << 1) | 1));
+    };
+    let Some(ctx) = NSGraphicsContext::currentContext() else {
+        LAYER_STACK.with(|n| n.set(n.get() << 1));
         return;
-    }
-    let Some(ctx) = NSGraphicsContext::currentContext() else { return };
+    };
     let cg: Retained<CGContext> = ctx.CGContext();
+    let animation = match effect {
+        Effect::Opacity(a) => return opacity(&cg, a),
+        Effect::Animation(a) => a,
+    };
     let t = animation_clock();
+    let still = reduce_motion();
     match animation {
-        Animation::Pulse => {
-            CGContext::set_alpha(Some(&cg), crate::ui::animation::pulse_opacity(t));
-            unsafe { CGContext::begin_transparency_layer(Some(&cg), None) };
-            PULSE_LAYERS.with(|n| n.set(n.get() + 1));
-            return;
+        Animation::Pulse if still => {}
+        Animation::Pulse => return opacity(&cg, crate::ui::animation::pulse_opacity(t)),
+        Animation::Blink => {
+            return opacity(&cg, if still { 0.4 } else { crate::ui::animation::blink_opacity(t) })
         }
+        _ if still => {}
         Animation::Shake => CGContext::translate_ctm(Some(&cg), crate::ui::animation::shake_offset(t), 0.0),
         Animation::Spin => {
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -571,12 +591,12 @@ fn begin_animation(r: Rect, animation: Animation) {
             CGContext::translate_ctm(Some(&cg), -cx, -cy);
         }
     }
-    PULSE_LAYERS.with(|n| n.set(n.get() << 1));
+    LAYER_STACK.with(|n| n.set(n.get() << 1));
 }
 
-fn end_animation() {
+fn end_effect() {
     // Low bit per nesting level: 1 when that level opened a transparency layer.
-    let opened_layer = PULSE_LAYERS.with(|n| {
+    let opened_layer = LAYER_STACK.with(|n| {
         let v = n.get();
         n.set(v >> 1);
         v & 1 == 1
@@ -590,7 +610,7 @@ fn end_animation() {
 }
 
 thread_local! {
-    static PULSE_LAYERS: Cell<u64> = const { Cell::new(0) };
+    static LAYER_STACK: Cell<u64> = const { Cell::new(0) };
 }
 
 static FRAME_PENDING: AtomicBool = AtomicBool::new(false);

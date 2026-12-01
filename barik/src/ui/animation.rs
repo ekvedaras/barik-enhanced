@@ -9,6 +9,11 @@ pub fn pulse_opacity(t: f64) -> f64 {
     1.0 - 0.6 * eased
 }
 
+/// 0 -> 0.85 -> 0, ease in and out, one second each way.
+pub fn blink_opacity(t: f64) -> f64 {
+    0.85 * (1.0 - pulse_opacity(t)) / 0.6
+}
+
 const SHAKE_OFFSETS: [f64; 7] = [0.0, -2.5, 2.5, -2.0, 2.0, -1.0, 0.0];
 const SHAKE_REST: f64 = 1.65;
 const SHAKE_STEP: f64 = 0.06;
@@ -45,6 +50,12 @@ mod tests {
         assert!(close(pulse_opacity(1.0), 0.4));
         assert!(close(pulse_opacity(0.5), 0.7));
         assert!(close(pulse_opacity(2.0), 1.0));
+    }
+
+    #[test]
+    fn blink_runs_between_clear_and_85_percent() {
+        assert!(close(blink_opacity(0.0), 0.0));
+        assert!(close(blink_opacity(1.0), 0.85));
     }
 
     #[test]

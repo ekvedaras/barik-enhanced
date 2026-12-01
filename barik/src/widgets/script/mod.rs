@@ -10,8 +10,21 @@ use crate::poll::Poller;
 use crate::theme::{rgba, Color, Theme};
 use crate::ui::*;
 use model::{Icon, Item, Mode, PopupRow, ScriptColor, Settings, Style};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use toml::Table;
+
+pub use model::{Item as ScriptItem, ScriptColor as ScriptItemColor};
+
+/// Items of script widgets with `space = "<id>"`, drawn by `default.spaces`.
+static SPACE_BADGES: Mutex<Vec<(u64, String, Shared<Vec<Item>>)>> = Mutex::new(Vec::new());
+static NEXT_WIDGET: AtomicU64 = AtomicU64::new(1);
+
+pub fn space_badges(space_id: &str) -> Vec<Item> {
+    let all = SPACE_BADGES.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().filter(|(_, s, _)| s == space_id).flat_map(|(_, _, items)| items.lock().clone()).collect()
+}
 
 pub const ID_PREFIX: &str = "script.";
 /// Joins an item id and a popup row index in a row's action argument.
@@ -60,7 +73,12 @@ pub fn create(name: &str, cfg: &Table) -> Box<dyn Widget> {
             (Source::Poll(poller), subscription)
         }
     };
+    let key = NEXT_WIDGET.fetch_add(1, Ordering::Relaxed);
+    if let Some(space) = &settings.space {
+        SPACE_BADGES.lock().unwrap_or_else(|e| e.into_inner()).push((key, space.clone(), items.clone()));
+    }
     Box::new(ScriptWidget {
+        key,
         name: name.to_owned(),
         space: settings.space.clone(),
         items,
@@ -76,6 +94,7 @@ enum Source {
 }
 
 struct ScriptWidget {
+    key: u64,
     name: String,
     space: Option<String>,
     items: Shared<Vec<Item>>,
@@ -88,6 +107,7 @@ struct ScriptWidget {
 impl ScriptWidget {
     fn idle(name: &str) -> ScriptWidget {
         ScriptWidget {
+            key: 0,
             name: name.to_owned(),
             space: None,
             items: Shared::new(Vec::new()),
@@ -99,6 +119,12 @@ impl ScriptWidget {
 
     fn item(&self, id: &str) -> Option<Item> {
         self.items.lock().iter().find(|i| i.id == id).cloned()
+    }
+}
+
+impl Drop for ScriptWidget {
+    fn drop(&mut self) {
+        SPACE_BADGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _, _)| *k != self.key);
     }
 }
 
@@ -173,7 +199,7 @@ impl BarStyle {
     }
 }
 
-fn color(c: ScriptColor, theme: &Theme, primary: Color) -> Color {
+pub fn color(c: ScriptColor, theme: &Theme, primary: Color) -> Color {
     match c {
         ScriptColor::Accent => theme.accent,
         ScriptColor::Primary => primary,
@@ -189,11 +215,11 @@ fn color(c: ScriptColor, theme: &Theme, primary: Color) -> Color {
     }
 }
 
-fn icon_view(icon: &Icon, size: f64, weight: Weight) -> Node {
+pub fn icon_view(icon: &Icon, size: f64, weight: Weight) -> Node {
     match icon {
         Icon::Symbol(name) => symbol(name.clone()).size(size).weight(weight),
         Icon::Text(t) => text(t.clone()).size(size).weight(weight),
-        Icon::App { bundle_id } => image(ImageSrc::BundleIcon(bundle_id.clone()), size + 4.0, size + 4.0),
+        Icon::App { bundle_id } => image(ImageSrc::BundleIcon { bundle_id: bundle_id.clone(), app_name: None }, size + 4.0, size + 4.0),
         Icon::File { path } => image(ImageSrc::File(path.clone()), size + 4.0, size + 4.0),
     }
 }

@@ -171,6 +171,9 @@ pub fn run() {
     crate::perf::load();
 
     super::menu::install_edit_menu(mtm);
+    if let Some(menu) = ns_app.mainMenu() {
+        config::set_native_menu_bar_height(menu.menuBarHeight());
+    }
     let app = App::new(mtm, cfg, path);
     let popup_panel = app.popup_panel.clone();
     APP.with(|a| *a.borrow_mut() = Some(app));
@@ -954,6 +957,13 @@ fn observe_system(popup_panel: &PopupPanel) -> Vec<Retained<ProtocolObject<dyn N
             });
         });
         observe(&workspace, NSWorkspaceDidWakeNotification, None, || after_wake(1.0));
+        for name in [
+            objc2_app_kit::NSWorkspaceDidActivateApplicationNotification,
+            objc2_app_kit::NSWorkspaceDidLaunchApplicationNotification,
+            objc2_app_kit::NSWorkspaceDidTerminateApplicationNotification,
+        ] {
+            observe(&workspace, name, None, || crate::events::publish(crate::events::APPS_CHANGED));
+        }
         observe(&workspace, NSWorkspaceSessionDidBecomeActiveNotification, None, || after_wake(0.5));
         observe(&workspace, NSWorkspaceScreensDidWakeNotification, None, || after_wake(0.5));
     }

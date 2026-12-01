@@ -16,14 +16,15 @@ pub struct AeroWindow {
     title: String,
     #[serde(rename = "app-name")]
     app_name: Option<String>,
+    #[serde(rename = "app-bundle-id")]
+    bundle_id: Option<String>,
     workspace: Option<String>,
 }
 
-/// Windows without a workspace belong to the focused one; windows are ordered
-/// by id within each space and empty spaces are dropped.
+/// Windows without a workspace belong to the focused one; windows keep AeroSpace's list order.
 pub fn assemble(
     workspaces: Vec<AeroWorkspace>,
-    mut windows: Vec<AeroWindow>,
+    windows: Vec<AeroWindow>,
     focused_space: Option<&str>,
     focused_window: Option<i64>,
 ) -> Vec<Space> {
@@ -35,14 +36,18 @@ pub fn assemble(
             windows: Vec::new(),
         })
         .collect();
-    windows.sort_by_key(|w| w.id);
     let placed = windows.into_iter().filter_map(|w| {
         let key = match w.workspace {
             Some(ws) if !ws.is_empty() => ws,
             _ => focused_space?.to_owned(),
         };
-        let window =
-            Window { id: w.id, title: w.title, app_name: w.app_name, is_focused: focused_window == Some(w.id) };
+        let window = Window {
+            id: w.id,
+            title: w.title,
+            app_name: w.app_name,
+            bundle_id: w.bundle_id,
+            is_focused: focused_window == Some(w.id),
+        };
         Some((key, window))
     });
     group_windows(spaces, placed)
@@ -70,16 +75,25 @@ impl Aerospace {
             "--all",
             "--json",
             "--format",
-            "%{window-id} %{app-name} %{window-title} %{workspace}",
+            "%{window-id} %{app-name} %{app-bundle-id} %{window-title} %{workspace}",
         ])?;
         let focused_space = self
             .fetch::<AeroWorkspace>(&["list-workspaces", "--focused", "--json"])
             .and_then(|v| v.into_iter().next())
             .map(|w| w.workspace);
-        let focused_window = self
-            .fetch::<AeroWindow>(&["list-windows", "--focused", "--json"])
-            .and_then(|v| v.into_iter().next())
-            .map(|w| w.id);
+        // On an empty workspace `list-windows --focused` exits 1, which would count toward
+        // the circuit breaker and pause the widget for a minute.
+        let focused_has_windows =
+            focused_space.as_deref().is_some_and(|f| {
+                windows.iter().any(|w| matches!(w.workspace.as_deref(), None | Some("")) || w.workspace.as_deref() == Some(f))
+            });
+        let focused_window = if focused_has_windows {
+            self.fetch::<AeroWindow>(&["list-windows", "--focused", "--json"])
+                .and_then(|v| v.into_iter().next())
+                .map(|w| w.id)
+        } else {
+            None
+        };
         Some(assemble(workspaces, windows, focused_space.as_deref(), focused_window))
     }
 
@@ -115,17 +129,32 @@ mod tests {
         ]);
         let mut a = Aerospace { run: Box::new(fake.clone()), breaker: Breaker::default() };
         let spaces = a.spaces().unwrap();
-        assert_eq!(spaces.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["2", "B"]);
-        assert_eq!(spaces[0].windows.iter().map(|w| w.id).collect::<Vec<_>>(), vec![7, 42]);
-        assert!(!spaces[0].is_focused);
-        assert!(spaces[0].windows[1].is_focused);
-        assert!(!spaces[0].windows[0].is_focused);
-        assert!(spaces[1].is_focused);
-        assert_eq!(spaces[1].windows[0].title, "n");
+        assert_eq!(spaces.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["1", "2", "B"]);
+        assert!(spaces[0].windows.is_empty());
+        assert_eq!(spaces[1].windows.iter().map(|w| w.id).collect::<Vec<_>>(), vec![42, 7]);
+        assert!(!spaces[1].is_focused);
+        assert!(spaces[1].windows[0].is_focused);
+        assert!(!spaces[1].windows[1].is_focused);
+        assert!(spaces[2].is_focused);
+        assert_eq!(spaces[2].windows[0].title, "n");
         assert_eq!(
             fake.calls()[1],
-            "list-windows --all --json --format %{window-id} %{app-name} %{window-title} %{workspace}"
+            "list-windows --all --json --format %{window-id} %{app-name} %{app-bundle-id} %{window-title} %{workspace}"
         );
+    }
+
+    #[test]
+    fn empty_focused_workspace_skips_the_focused_window_query() {
+        let fake = Fake::new(vec![
+            Reply::Ok(WORKSPACES),
+            Reply::Ok(r#"[{"window-id":7,"app-name":"Mail","app-bundle-id":"com.apple.mail","window-title":"Inbox","workspace":"2"}]"#),
+            Reply::Ok(r#"[{"workspace":"1"}]"#),
+        ]);
+        let mut a = Aerospace { run: Box::new(fake.clone()), breaker: Breaker::default() };
+        let spaces = a.spaces().unwrap();
+        assert_eq!(fake.calls().len(), 3);
+        assert!(spaces[0].is_focused);
+        assert_eq!(spaces[1].windows[0].bundle_id.as_deref(), Some("com.apple.mail"));
     }
 
     #[test]
@@ -133,9 +162,8 @@ mod tests {
         let ws: Vec<AeroWorkspace> = serde_json::from_str(WORKSPACES).unwrap();
         let wins: Vec<AeroWindow> = serde_json::from_str(WINDOWS).unwrap();
         let spaces = assemble(ws, wins, None, None);
-        assert_eq!(spaces.len(), 1);
-        assert_eq!(spaces[0].windows.len(), 2);
-        assert!(!spaces[0].is_focused);
+        assert_eq!(spaces.iter().map(|s| s.windows.len()).collect::<Vec<_>>(), vec![0, 2, 0]);
+        assert!(!spaces[1].is_focused);
     }
 
     #[test]

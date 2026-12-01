@@ -90,8 +90,8 @@ pub enum ImageSrc {
     Bytes(Arc<Vec<u8>>),
     /// Icon of a running app, looked up by its localized name.
     AppIcon(String),
-    /// Icon of an installed app, by bundle id.
-    BundleIcon(String),
+    /// Icon of an installed app by bundle id, else of the running app with that name.
+    BundleIcon { bundle_id: String, app_name: Option<String> },
     /// Image file; re-read when its modification time changes.
     File(String),
 }
@@ -329,10 +329,21 @@ pub enum Node {
         action: Action,
         child: Box<Node>,
     },
-    Animate {
-        animation: Animation,
+    Effect {
+        effect: Effect,
         child: Box<Node>,
     },
+    /// `background` drawn in the child's frame, behind it; sized by the child alone.
+    Behind {
+        background: Box<Node>,
+        child: Box<Node>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    Animation(Animation),
+    Opacity(f64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,6 +354,8 @@ pub enum Animation {
     Shake,
     /// One turn every 1.5 s.
     Spin,
+    /// Opacity between 0 and 0.85, one second each way: a workspace pill asking for attention.
+    Blink,
 }
 
 // MARK: builders
@@ -595,7 +608,18 @@ impl Node {
     }
 
     pub fn animate(self, animation: Animation) -> Node {
-        Node::Animate { animation, child: Box::new(self) }
+        Node::Effect { effect: Effect::Animation(animation), child: Box::new(self) }
+    }
+
+    pub fn behind(self, background: Node) -> Node {
+        Node::Behind { background: Box::new(background), child: Box::new(self) }
+    }
+
+    pub fn opacity(self, value: f64) -> Node {
+        if value >= 1.0 {
+            return self;
+        }
+        Node::Effect { effect: Effect::Opacity(value), child: Box::new(self) }
     }
 
     pub fn msg(self, name: &'static str, arg: Arg) -> Node {
@@ -654,9 +678,9 @@ pub enum Draw {
     Arc { rect: Rect, line_width: f64, start: f64, sweep: f64, color: Color },
     Clip(Rect),
     Unclip,
-    /// Draws up to the matching `EndAnimation` with the animation applied around `rect`.
-    BeginAnimation { rect: Rect, animation: Animation },
-    EndAnimation,
+    /// Draws up to the matching `EndEffect` with the effect applied around `rect`.
+    BeginEffect { rect: Rect, effect: Effect },
+    EndEffect,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -702,7 +726,7 @@ impl Scene {
 
     /// Animated scenes are redrawn every frame while visible.
     pub fn animated(&self) -> bool {
-        self.draws.iter().any(|d| matches!(d, Draw::BeginAnimation { .. }))
+        self.draws.iter().any(|d| matches!(d, Draw::BeginEffect { effect: Effect::Animation(_), .. }))
     }
 
     pub fn scroll_at(&self, x: f64, y: f64) -> Option<&ScrollArea> {

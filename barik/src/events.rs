@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const SYSTEM_WOKE: &str = "system_woke";
+/// An app was activated, launched or quit.
+pub const APPS_CHANGED: &str = "barik.apps_changed";
 
 type Handler = Arc<dyn Fn(&str) + Send + Sync>;
 
