@@ -6,10 +6,11 @@ use crate::theme::Color;
 use crate::ui::{
     Action, Align, Animation, Design, Draw, Effect, Font, Hit, ImageSrc, Measure, Rect, Scene, Shape, Size, Weight,
 };
-use dispatch2::{DispatchQueue, DispatchTime};
 use objc2_core_graphics::CGContext;
 use crate::ui::transition::{self, Frames};
-use std::sync::atomic::{AtomicBool, Ordering};
+use objc2::sel;
+use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
+use objc2_quartz_core::CADisplayLink;
 use std::sync::OnceLock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -49,6 +50,8 @@ pub struct Ivars {
     moving: RefCell<Option<Moving>>,
     /// Where keyed groups were drawn last, so a new animation starts from what is on screen.
     drawn: RefCell<Frames>,
+    /// Paces animation frames to the display's refresh; paused while nothing animates.
+    link: RefCell<Option<Retained<CADisplayLink>>>,
     pressed: RefCell<Option<Hit>>,
     tooltips: RefCell<Vec<Retained<NSString>>>,
 }
@@ -74,6 +77,7 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
+            let frame_start = Instant::now();
             let scene = self.ivars().scene.borrow();
             let progress = self.ivars().moving.borrow().as_ref().map(|m| m.start.elapsed().as_secs_f64() / transition::DURATION);
             if progress.is_some_and(|t| t >= 1.0) {
@@ -95,8 +99,12 @@ define_class!(
                 }
             }
             *self.ivars().drawn.borrow_mut() = drawn;
+            if debug_frames() && moving.is_some() {
+                let since = self.ivars().moving.borrow().as_ref().map_or(0.0, |m| m.start.elapsed().as_secs_f64() * 1000.0);
+                eprintln!("frame {:.2} ms at {since:.1} dirty {:.0}x{:.0}", frame_start.elapsed().as_secs_f64() * 1000.0, dirty.size.width, dirty.size.height);
+            }
             if moving.is_some() || scene.animated() {
-                request_animation_frame();
+                self.run_frames(true);
             }
         }
 
@@ -150,6 +158,17 @@ define_class!(
             }
         }
 
+        /// Display-link tick: draws the next animation frame, or stops ticking when idle.
+        #[unsafe(method(step:))]
+        fn step(&self, _link: Option<&AnyObject>) {
+            let busy = self.ivars().moving.borrow().is_some() || self.ivars().scene.borrow().animated();
+            if busy {
+                self.draw_animation_frame();
+            } else {
+                self.run_frames(false);
+            }
+        }
+
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             self.ivars().kind.get() == Kind::Popup
@@ -183,6 +202,7 @@ impl CanvasView {
             scene: RefCell::new(Scene::default()),
             moving: RefCell::new(None),
             drawn: RefCell::new(Frames::default()),
+            link: RefCell::new(None),
             pressed: RefCell::new(None),
             tooltips: RefCell::new(Vec::new()),
         });
@@ -232,6 +252,20 @@ impl CanvasView {
         }
         let removed = transition::removed_groups(&old, &to);
         *self.ivars().moving.borrow_mut() = Some(Moving { start: Instant::now(), from, removed });
+    }
+
+    fn run_frames(&self, on: bool) {
+        let mut link = self.ivars().link.borrow_mut();
+        if let Some(l) = link.as_ref() {
+            l.setPaused(!on);
+            return;
+        }
+        if !on {
+            return;
+        }
+        let l = unsafe { self.displayLinkWithTarget_selector(self, sel!(step:)) };
+        unsafe { l.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+        *link = Some(l);
     }
 
     /// Next animation frame: the whole view while groups move, else only animated areas.
@@ -568,6 +602,12 @@ fn draw_removed(gone: &transition::Removed, from: &Frames, drawn: &Frames, alpha
     restore();
 }
 
+/// `BARIK_DEBUG_FRAMES=1` logs how long each animation frame and each layout takes.
+pub fn debug_frames() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BARIK_DEBUG_FRAMES").is_some())
+}
+
 fn with_opacity(alpha: f64, f: impl FnOnce()) {
     let Some(ctx) = NSGraphicsContext::currentContext() else { return };
     let cg = ctx.CGContext();
@@ -805,18 +845,6 @@ thread_local! {
     static LAYER_STACK: Cell<u64> = const { Cell::new(0) };
 }
 
-static FRAME_PENDING: AtomicBool = AtomicBool::new(false);
-
-/// About 60 frames a second while an animated scene is on screen.
-fn request_animation_frame() {
-    if FRAME_PENDING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let _ = DispatchQueue::main().after(DispatchTime::NOW.time(16_000_000), || {
-        FRAME_PENDING.store(false, Ordering::Release);
-        super::app::animation_frame();
-    });
-}
 
 fn draw_image(img: &NSImage, r: Rect, radius: f64) {
     if radius > 0.0 {

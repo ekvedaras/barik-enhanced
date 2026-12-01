@@ -470,6 +470,14 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        let started = std::time::Instant::now();
+        self.redraw_bars();
+        if super::canvas::debug_frames() {
+            eprintln!("layout {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    fn redraw_bars(&mut self) {
         let theme = self.theme();
         let cx = Ctx { theme: &theme, config: &self.config };
         let views: Vec<(usize, &WidgetItem, bar::BarView)> = self
@@ -791,17 +799,6 @@ pub fn close_popup() {
     with_app(App::close_popup);
 }
 
-/// Redraws the current scenes for animations, without laying anything out again.
-pub fn animation_frame() {
-    with_app(|app| {
-        for s in &app.screens {
-            s.bar_view.draw_animation_frame();
-        }
-        if app.popup.is_some() {
-            app.popup_view.draw_animation_frame();
-        }
-    });
-}
 
 pub fn app_action(action: AppAction, anchor: Option<Rect>) {
     with_app(move |app| app.app_action(action, anchor));
