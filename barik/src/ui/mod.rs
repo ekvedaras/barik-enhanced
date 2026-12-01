@@ -733,6 +733,21 @@ impl Scene {
         self.draws.iter().any(|d| matches!(d, Draw::BeginEffect { effect: Effect::Animation(_), .. }))
     }
 
+    /// Areas animations draw into, grown to hold a shaken or rotated child; each frame
+    /// redraws only these.
+    pub fn animated_rects(&self) -> Vec<Rect> {
+        self.draws
+            .iter()
+            .filter_map(|d| match d {
+                Draw::BeginEffect { rect, effect: Effect::Animation(_) } => {
+                    let grow = rect.w.max(rect.h) * 0.25 + 3.0;
+                    Some(Rect::new(rect.x - grow, rect.y - grow, rect.w + 2.0 * grow, rect.h + 2.0 * grow))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn scroll_at(&self, x: f64, y: f64) -> Option<&ScrollArea> {
         self.scrolls.iter().rev().find(|s| s.rect.contains(x, y))
     }

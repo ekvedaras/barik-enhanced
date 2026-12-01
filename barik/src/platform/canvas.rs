@@ -8,6 +8,7 @@ use crate::ui::{
 };
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2_core_graphics::CGContext;
+use objc2_quartz_core::{kCATransitionFade, CAMediaTiming, CATransition};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use objc2::rc::Retained;
@@ -62,9 +63,10 @@ define_class!(
         }
 
         #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
+        fn draw_rect(&self, dirty: NSRect) {
             let scene = self.ivars().scene.borrow();
-            draw_scene(&scene);
+            let dirty = Rect::new(dirty.origin.x, dirty.origin.y, dirty.size.width, dirty.size.height);
+            draw_scene_in(&scene, Some(dirty));
             if scene.animated() {
                 request_animation_frame();
             }
@@ -180,8 +182,30 @@ impl CanvasView {
                 owners.push(s);
             }
         }
+        let had_content = !self.ivars().scene.borrow().draws.is_empty();
         *self.ivars().scene.borrow_mut() = scene;
+        if had_content && matches!(self.ivars().kind.get(), Kind::Bar(_)) {
+            self.fade_to_next_draw();
+        }
         self.setNeedsDisplay(true);
+    }
+
+    /// Cross-fades the bar into its next drawing, standing in for SwiftUI's animated
+    /// changes (a workspace switching, a pill appearing).
+    fn fade_to_next_draw(&self) {
+        let Some(layer) = self.layer() else { return };
+        let fade = CATransition::new();
+        fade.setType(unsafe { kCATransitionFade });
+        fade.setDuration(0.25);
+        layer.addAnimation_forKey(&fade, Some(&NSString::from_str("barik.fade")));
+    }
+
+    /// Redraws only the areas animations draw into.
+    pub fn draw_animation_frame(&self) {
+        let rects = self.ivars().scene.borrow().animated_rects();
+        for r in rects {
+            self.setNeedsDisplayInRect(ns_rect(r));
+        }
     }
 
     fn point(&self, event: &NSEvent) -> (f64, f64) {
@@ -487,8 +511,25 @@ fn restore() {
 }
 
 pub fn draw_scene(scene: &Scene) {
+    draw_scene_in(scene, None);
+}
+
+fn intersects(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// Draws the scene, skipping what lies outside `dirty`: animation frames redraw small areas.
+fn draw_scene_in(scene: &Scene, dirty: Option<Rect>) {
+    let outside = |r: &Rect| dirty.is_some_and(|d| !intersects(r, &d));
     for d in &scene.draws {
         match d {
+            Draw::Text { rect, .. }
+            | Draw::Symbol { rect, .. }
+            | Draw::Image { rect, .. }
+            | Draw::Shape { rect, .. }
+            | Draw::Chart { rect, .. }
+            | Draw::Arc { rect, .. }
+                if outside(rect) => {}
             Draw::Text { rect, text, font, color, lines, align } => {
                 let s = attributed(text, font, *color, *lines, *align);
                 let mut opts = NSStringDrawingOptions::UsesLineFragmentOrigin | NSStringDrawingOptions::UsesFontLeading;
@@ -547,19 +588,12 @@ fn rounded_sides(r: Rect, leading: f64, trailing: f64) -> Retained<NSBezierPath>
     let (l, t) = (leading.min(limit), trailing.min(limit));
     let p = NSBezierPath::bezierPath();
     let pt = NSPoint::new;
-    p.moveToPoint(pt(r.x + l, r.y));
-    p.lineToPoint(pt(r.x + r.w - t, r.y));
-    p.curveToPoint_controlPoint1_controlPoint2(pt(r.x + r.w, r.y + t), pt(r.x + r.w, r.y), pt(r.x + r.w, r.y));
-    p.lineToPoint(pt(r.x + r.w, r.y + r.h - t));
-    p.curveToPoint_controlPoint1_controlPoint2(
-        pt(r.x + r.w - t, r.y + r.h),
-        pt(r.x + r.w, r.y + r.h),
-        pt(r.x + r.w, r.y + r.h),
-    );
-    p.lineToPoint(pt(r.x + l, r.y + r.h));
-    p.curveToPoint_controlPoint1_controlPoint2(pt(r.x, r.y + r.h - l), pt(r.x, r.y + r.h), pt(r.x, r.y + r.h));
-    p.lineToPoint(pt(r.x, r.y + l));
-    p.curveToPoint_controlPoint1_controlPoint2(pt(r.x + l, r.y), pt(r.x, r.y), pt(r.x, r.y));
+    let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
+    p.moveToPoint(pt(x0 + l, y0));
+    p.appendBezierPathWithArcFromPoint_toPoint_radius(pt(x1, y0), pt(x1, y1), t);
+    p.appendBezierPathWithArcFromPoint_toPoint_radius(pt(x1, y1), pt(x0, y1), t);
+    p.appendBezierPathWithArcFromPoint_toPoint_radius(pt(x0, y1), pt(x0, y0), l);
+    p.appendBezierPathWithArcFromPoint_toPoint_radius(pt(x0, y0), pt(x1, y0), l);
     p.closePath();
     p
 }
@@ -632,12 +666,12 @@ thread_local! {
 
 static FRAME_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// About 30 frames a second while an animated scene is on screen.
+/// About 60 frames a second while an animated scene is on screen.
 fn request_animation_frame() {
     if FRAME_PENDING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let _ = DispatchQueue::main().after(DispatchTime::NOW.time(33_000_000), || {
+    let _ = DispatchQueue::main().after(DispatchTime::NOW.time(16_000_000), || {
         FRAME_PENDING.store(false, Ordering::Release);
         super::app::animation_frame();
     });

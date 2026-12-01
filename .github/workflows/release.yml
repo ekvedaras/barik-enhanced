@@ -15,11 +15,23 @@ jobs:
       run:
         working-directory: barik
     steps:
+      # A release built by hand while no runner was free already pins a zip (and its nix hash): keep it.
+      - name: Skip when the release exists
+        id: existing
+        working-directory: .
+        run: gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && echo skip=true >> "$GITHUB_OUTPUT" || true
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/checkout@v4
-      - run: cargo test --release
-      - run: UNIVERSAL=1 scripts/bundle.sh
+        if: steps.existing.outputs.skip != 'true'
+      - if: steps.existing.outputs.skip != 'true'
+        run: cargo test --release
+      - if: steps.existing.outputs.skip != 'true'
+        run: UNIVERSAL=1 scripts/bundle.sh
       # --norsrc: no AppleDouble ._ files, which break the signature once unzipped by anything but ditto
-      - run: ditto -c -k --norsrc --keepParent target/Barik.app "$GITHUB_WORKSPACE/Barik.zip"
-      - run: gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/Barik.zip" --title "$GITHUB_REF_NAME" --generate-notes
+      - if: steps.existing.outputs.skip != 'true'
+        run: ditto -c -k --norsrc --keepParent target/Barik.app "$GITHUB_WORKSPACE/Barik.zip"
+      - if: steps.existing.outputs.skip != 'true'
+        run: gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/Barik.zip" --title "$GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

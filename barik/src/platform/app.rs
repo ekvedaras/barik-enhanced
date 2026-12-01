@@ -438,6 +438,7 @@ impl App {
                 bar.setIgnoresMouseEvents(false);
                 let bar_view =
                     CanvasView::new(self.mtm, Kind::Bar(i), NSRect::new(NSPoint::new(0.0, 0.0), bar_frame.size));
+                bar_view.setWantsLayer(true);
                 bar.setContentView(Some(&bar_view));
                 let background = make_panel(self.mtm, frame, level(CGWindowLevelKey::DesktopWindowLevelKey));
                 background.setIgnoresMouseEvents(true);
@@ -794,10 +795,10 @@ pub fn close_popup() {
 pub fn animation_frame() {
     with_app(|app| {
         for s in &app.screens {
-            s.bar_view.setNeedsDisplay(true);
+            s.bar_view.draw_animation_frame();
         }
         if app.popup.is_some() {
-            app.popup_view.setNeedsDisplay(true);
+            app.popup_view.draw_animation_frame();
         }
     });
 }

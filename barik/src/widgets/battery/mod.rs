@@ -175,21 +175,22 @@ fn shape_at(shape: Shape, x: f64, y: f64, w: f64, h: f64, fill: Color) -> Node {
 /// into an arbitrary frame. 14pt keeps the 12pt percentage inside the body.
 fn battery_body(mask: bool, show_percentage: bool, color: Color) -> Node {
     let mut parts = Vec::new();
+    // Proportions of the macOS menu bar battery (`battery.100percent`): a 1.25pt outline,
+    // a fill 2.25pt inside it and a half-round terminal.
     if show_percentage || !mask {
         parts.push(Node::Shape {
-            shape: Shape::Rounded(5.0),
+            shape: Shape::Rounded(4.0),
             fill: Color::CLEAR,
-            stroke: Some((color, 1.0)),
-            w: Some(27.0),
-            h: Some(14.0),
-        });
-        parts.push(shape_at(Shape::Rounded(0.75), 27.5, 5.0, 1.5, 4.0, color));
+            stroke: Some((color, 1.25)),
+            w: Some(26.0),
+            h: Some(13.0),
+        }
+        .pad_edges(0.5, 0.0, 0.0, 0.0));
+        parts.push(shape_at(Shape::RoundedSides { leading: 0.0, trailing: 2.0 }, 27.0, 4.75, 2.0, 4.5, color));
     }
     if show_percentage || mask {
-        // `.padding(h 3, v 2).offset(x: -2)` or `.padding(h 4.4, v 3.5).offset(-1.77, 0.2)`,
-        // except the percentage fill covers the whole capsule so it reads as a solid pill.
         let (x, y, w, h, radius) =
-            if show_percentage { (0.0, 0.0, 27.0, 14.0, 5.0) } else { (2.63, 4.9, 21.2, 4.2, 2.0) };
+            if show_percentage { (0.0, 0.5, 26.0, 13.0, 4.0) } else { (2.25, 2.75, 21.5, 8.5, 2.25) };
         parts.push(shape_at(Shape::Rounded(radius), x, y, w, h, color));
     }
     zstack(parts).align(Align::Start).frame_spec(FrameSpec {
@@ -415,7 +416,7 @@ mod tests {
         assert_eq!(clip, Rect::new(0.0, 0.5, 13.0, 14.0));
         // The clipped inner fill keeps its full 27pt width and green color.
         assert!(sc.draws.iter().any(|d| matches!(d, Draw::Shape { rect, fill, .. }
-            if *fill == Color::GREEN && rect.w == 27.0 && rect.x == 0.0)));
+            if *fill == Color::GREEN && rect.w == 26.0 && rect.x == 0.0)));
         let texts: Vec<_> = sc
             .draws
             .iter()
