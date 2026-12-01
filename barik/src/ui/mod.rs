@@ -337,6 +337,12 @@ pub enum Node {
     /// SwiftUI `ViewThatFits(in: .horizontal)`: the first child whose ideal width fits the
     /// proposal, else the last.
     FirstFitting(Vec<Node>),
+    /// Gives the child an identity across redraws, so the bar can animate it from where it
+    /// was to where it is now (SwiftUI's implicit animation of a view with the same id).
+    Keyed {
+        key: String,
+        child: Box<Node>,
+    },
     /// `background` drawn in the child's frame, behind it; sized by the child alone.
     Behind {
         background: Box<Node>,
@@ -615,6 +621,10 @@ impl Node {
         Node::Effect { effect: Effect::Animation(animation), child: Box::new(self) }
     }
 
+    pub fn keyed(self, key: impl Into<String>) -> Node {
+        Node::Keyed { key: key.into(), child: Box::new(self) }
+    }
+
     pub fn behind(self, background: Node) -> Node {
         Node::Behind { background: Box::new(background), child: Box::new(self) }
     }
@@ -685,6 +695,9 @@ pub enum Draw {
     /// Draws up to the matching `EndEffect` with the effect applied around `rect`.
     BeginEffect { rect: Rect, effect: Effect },
     EndEffect,
+    /// Draws up to the matching `EndGroup` belong to the keyed node laid out at `rect`.
+    BeginGroup { key: String, rect: Rect },
+    EndGroup,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -756,6 +769,7 @@ impl Scene {
 pub type ScrollOffsets = HashMap<&'static str, f64>;
 
 pub mod animation;
+pub mod transition;
 mod layout;
 pub use layout::render;
 

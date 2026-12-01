@@ -46,6 +46,17 @@ pub struct Composed {
     pub hidden: Vec<(usize, Node)>,
 }
 
+/// Animation key of a widget: its id, numbered from the second instance of the same id on.
+fn widget_key(seen: &mut std::collections::HashMap<String, usize>, id: &str) -> String {
+    let n = seen.entry(id.to_owned()).or_insert(0);
+    *n += 1;
+    if *n == 1 {
+        format!("widget:{id}")
+    } else {
+        format!("widget:{id}#{n}")
+    }
+}
+
 /// Room kept for the `+N` pill once anything overflows.
 const BADGE_RESERVE: f64 = 48.0;
 
@@ -69,6 +80,7 @@ pub fn compose(
     let mut time = Vec::new();
     let mut split = false;
     let mut banner_shown = false;
+    let mut seen = std::collections::HashMap::new();
     for (idx, item, view) in items {
         let node = match (item.id.as_str(), view) {
             ("spacer" | "divider", _) if !split => {
@@ -92,7 +104,9 @@ pub fn compose(
             }
             (_, BarView::Parts(parts)) => hstack(4.0, parts.iter().map(|p| p.node.clone()).collect()).scope(*idx),
             (_, BarView::Whole(node)) => node.clone().scope(*idx),
-        };
+        }
+        // By id, not position: zen mode hides widgets before it, which must not make it look new.
+        .keyed(widget_key(&mut seen, &item.id));
         if item.id == "default.time" {
             time.push(node);
         } else if split {
@@ -192,6 +206,7 @@ fn overflow_badge(count: usize, bar_h: f64, theme: &Theme) -> Node {
         .height(pill_h)
         .bg(theme.no_active, Shape::Rounded(pill_h * 0.3))
         .msg(msg::OVERFLOW, Arg::None)
+        .keyed("overflow")
 }
 
 /// Space between the bar and a popup.

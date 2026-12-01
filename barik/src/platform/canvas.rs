@@ -8,7 +8,7 @@ use crate::ui::{
 };
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2_core_graphics::CGContext;
-use objc2_quartz_core::{kCATransitionFade, CAMediaTiming, CATransition};
+use crate::ui::transition::{self, Frames};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use objc2::rc::Retained;
@@ -36,9 +36,19 @@ pub enum Kind {
     Configurator,
 }
 
+/// A layout animation in progress, see [`crate::ui::transition`].
+struct Moving {
+    start: Instant,
+    from: Frames,
+    removed: Vec<transition::Removed>,
+}
+
 pub struct Ivars {
     kind: Cell<Kind>,
     scene: RefCell<Scene>,
+    moving: RefCell<Option<Moving>>,
+    /// Where keyed groups were drawn last, so a new animation starts from what is on screen.
+    drawn: RefCell<Frames>,
     pressed: RefCell<Option<Hit>>,
     tooltips: RefCell<Vec<Retained<NSString>>>,
 }
@@ -65,9 +75,27 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
             let scene = self.ivars().scene.borrow();
-            let dirty = Rect::new(dirty.origin.x, dirty.origin.y, dirty.size.width, dirty.size.height);
-            draw_scene_in(&scene, Some(dirty));
-            if scene.animated() {
+            let progress = self.ivars().moving.borrow().as_ref().map(|m| m.start.elapsed().as_secs_f64() / transition::DURATION);
+            if progress.is_some_and(|t| t >= 1.0) {
+                *self.ivars().moving.borrow_mut() = None;
+            }
+            let moving = self.ivars().moving.borrow();
+            let mut drawn = Frames::default();
+            match moving.as_ref() {
+                Some(m) => {
+                    let p = transition::ease(progress.unwrap_or(1.0));
+                    draw_scene_moving(&scene, Some((&m.from, p)), &mut drawn);
+                    for gone in &m.removed {
+                        draw_removed(gone, &m.from, &drawn, 1.0 - p);
+                    }
+                }
+                None => {
+                    let dirty = Rect::new(dirty.origin.x, dirty.origin.y, dirty.size.width, dirty.size.height);
+                    draw_scene_in(&scene, Some(dirty), None, &mut drawn);
+                }
+            }
+            *self.ivars().drawn.borrow_mut() = drawn;
+            if moving.is_some() || scene.animated() {
                 request_animation_frame();
             }
         }
@@ -153,6 +181,8 @@ impl CanvasView {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             kind: Cell::new(kind),
             scene: RefCell::new(Scene::default()),
+            moving: RefCell::new(None),
+            drawn: RefCell::new(Frames::default()),
             pressed: RefCell::new(None),
             tooltips: RefCell::new(Vec::new()),
         });
@@ -182,26 +212,34 @@ impl CanvasView {
                 owners.push(s);
             }
         }
-        let had_content = !self.ivars().scene.borrow().draws.is_empty();
-        *self.ivars().scene.borrow_mut() = scene;
-        if had_content && matches!(self.ivars().kind.get(), Kind::Bar(_)) {
-            self.fade_to_next_draw();
+        if matches!(self.ivars().kind.get(), Kind::Bar(_)) {
+            self.start_moving(&scene);
         }
+        *self.ivars().scene.borrow_mut() = scene;
         self.setNeedsDisplay(true);
     }
 
-    /// Cross-fades the bar into its next drawing, standing in for SwiftUI's animated
-    /// changes (a workspace switching, a pill appearing).
-    fn fade_to_next_draw(&self) {
-        let Some(layer) = self.layer() else { return };
-        let fade = CATransition::new();
-        fade.setType(unsafe { kCATransitionFade });
-        fade.setDuration(0.25);
-        layer.addAnimation_forKey(&fade, Some(&NSString::from_str("barik.fade")));
+    /// Animates keyed groups from where they are on screen to their place in `next`.
+    fn start_moving(&self, next: &Scene) {
+        let old = self.ivars().scene.borrow();
+        if old.draws.is_empty() {
+            return;
+        }
+        let from = self.ivars().drawn.borrow().clone();
+        let to = Frames::of(next);
+        if !transition::changes(&from, &to) {
+            return;
+        }
+        let removed = transition::removed_groups(&old, &to);
+        *self.ivars().moving.borrow_mut() = Some(Moving { start: Instant::now(), from, removed });
     }
 
-    /// Redraws only the areas animations draw into.
+    /// Next animation frame: the whole view while groups move, else only animated areas.
     pub fn draw_animation_frame(&self) {
+        if self.ivars().moving.borrow().is_some() {
+            self.setNeedsDisplay(true);
+            return;
+        }
         let rects = self.ivars().scene.borrow().animated_rects();
         for r in rects {
             self.setNeedsDisplayInRect(ns_rect(r));
@@ -510,8 +548,108 @@ fn restore() {
     NSGraphicsContext::restoreGraphicsState_class();
 }
 
-pub fn draw_scene(scene: &Scene) {
-    draw_scene_in(scene, None);
+fn draw_scene_moving(scene: &Scene, moving: Option<(&Frames, f64)>, drawn: &mut Frames) {
+    draw_scene_in(scene, None, moving, drawn);
+}
+
+/// Fades a removed group out. Inside a parent that is still there, it moves and clips with
+/// the parent, so a vanishing title shrinks away inside its pill instead of floating over its neighbours.
+fn draw_removed(gone: &transition::Removed, from: &Frames, drawn: &Frames, alpha: f64) {
+    let scene = Scene { draws: gone.draws.clone(), ..Default::default() };
+    let parent = gone.parent.as_deref().and_then(|k| Some((from.rect(k)?, drawn.rect(k)?)));
+    save();
+    if let Some((old, cur)) = parent {
+        if let Some(ctx) = NSGraphicsContext::currentContext() {
+            CGContext::translate_ctm(Some(&ctx.CGContext()), cur.x - old.x, cur.y - old.y);
+        }
+        NSBezierPath::bezierPathWithRect(ns_rect(Rect::new(old.x, old.y, cur.w, cur.h))).addClip();
+    }
+    with_opacity(alpha, || draw_scene_moving(&scene, None, &mut Frames::default()));
+    restore();
+}
+
+fn with_opacity(alpha: f64, f: impl FnOnce()) {
+    let Some(ctx) = NSGraphicsContext::currentContext() else { return };
+    let cg = ctx.CGContext();
+    save();
+    CGContext::set_alpha(Some(&cg), alpha);
+    unsafe { CGContext::begin_transparency_layer(Some(&cg), None) };
+    f();
+    CGContext::end_transparency_layer(Some(&cg));
+    restore();
+}
+
+/// A keyed group being drawn: its frame in the new layout and where it is drawn now.
+struct GroupFrame {
+    key: String,
+    new: Rect,
+    cur: Rect,
+    faded_in: bool,
+}
+
+thread_local! {
+    static GROUPS: RefCell<Vec<GroupFrame>> = const { RefCell::new(Vec::new()) };
+}
+
+fn begin_group(key: &str, rect: Rect, moving: Option<(&Frames, f64)>, drawn: &mut Frames) {
+    save();
+    let parent = GROUPS.with(|g| g.borrow().last().map(|f| (f.key.clone(), f.new, f.cur)));
+    // Offset the parent already applies to everything inside it.
+    let (px, py) = parent.as_ref().map_or((0.0, 0.0), |(_, n, c)| (c.x - n.x, c.y - n.y));
+    let mut faded_in = false;
+    let cur = match moving {
+        None => Rect::new(rect.x + px, rect.y + py, rect.w, rect.h),
+        Some((from, p)) => {
+            let parent_ref = parent.as_ref().map(|(k, n, c)| (k.as_str(), *n, *c));
+            match transition::current(key, rect, parent_ref, from, p) {
+                Some(cur) => {
+                    if let Some(ctx) = NSGraphicsContext::currentContext() {
+                        let cg = ctx.CGContext();
+                        CGContext::translate_ctm(Some(&cg), cur.x - rect.x - px, cur.y - rect.y - py);
+                    }
+                    // A growing group reveals its new content; one more point keeps strokes whole.
+                    NSBezierPath::bezierPathWithRect(ns_rect(Rect::new(rect.x - 1.0, rect.y - 1.0, cur.w + 2.0, cur.h + 2.0)))
+                        .addClip();
+                    cur
+                }
+                None => {
+                    if let Some(ctx) = NSGraphicsContext::currentContext() {
+                        let cg = ctx.CGContext();
+                        CGContext::set_alpha(Some(&cg), p);
+                        unsafe { CGContext::begin_transparency_layer(Some(&cg), None) };
+                        faded_in = true;
+                    }
+                    Rect::new(rect.x + px, rect.y + py, rect.w, rect.h)
+                }
+            }
+        }
+    };
+    drawn.0.insert(key.to_owned(), (cur, parent.map(|(k, _, _)| k)));
+    GROUPS.with(|g| g.borrow_mut().push(GroupFrame { key: key.to_owned(), new: rect, cur, faded_in }));
+}
+
+fn end_group() {
+    let frame = GROUPS.with(|g| g.borrow_mut().pop());
+    if frame.is_some_and(|f| f.faded_in) {
+        if let Some(ctx) = NSGraphicsContext::currentContext() {
+            CGContext::end_transparency_layer(Some(&ctx.CGContext()));
+        }
+    }
+    restore();
+}
+
+/// A shape that fills its group (a pill's background) stretches with the group's animated size.
+fn stretched(rect: Rect) -> Rect {
+    GROUPS.with(|g| match g.borrow().last() {
+        Some(f) if (f.new.x - rect.x).abs() < 0.5
+            && (f.new.y - rect.y).abs() < 0.5
+            && (f.new.w - rect.w).abs() < 0.5
+            && (f.new.h - rect.h).abs() < 0.5 =>
+        {
+            Rect::new(rect.x, rect.y, f.cur.w, f.cur.h)
+        }
+        _ => rect,
+    })
 }
 
 fn intersects(a: &Rect, b: &Rect) -> bool {
@@ -519,7 +657,7 @@ fn intersects(a: &Rect, b: &Rect) -> bool {
 }
 
 /// Draws the scene, skipping what lies outside `dirty`: animation frames redraw small areas.
-fn draw_scene_in(scene: &Scene, dirty: Option<Rect>) {
+fn draw_scene_in(scene: &Scene, dirty: Option<Rect>, moving: Option<(&Frames, f64)>, drawn: &mut Frames) {
     let outside = |r: &Rect| dirty.is_some_and(|d| !intersects(r, &d));
     for d in &scene.draws {
         match d {
@@ -557,6 +695,7 @@ fn draw_scene_in(scene: &Scene, dirty: Option<Rect>) {
                 }
             }
             Draw::Shape { rect, shape, fill, stroke } => {
+                let rect = &stretched(*rect);
                 let path = path_for(*shape, *rect);
                 if fill.a > 0.0 {
                     ns_color(*fill).setFill();
@@ -579,6 +718,8 @@ fn draw_scene_in(scene: &Scene, dirty: Option<Rect>) {
             Draw::Unclip => restore(),
             Draw::BeginEffect { rect, effect } => begin_effect(*rect, *effect),
             Draw::EndEffect => end_effect(),
+            Draw::BeginGroup { key, rect } => begin_group(key, *rect, moving, drawn),
+            Draw::EndGroup => end_group(),
         }
     }
 }

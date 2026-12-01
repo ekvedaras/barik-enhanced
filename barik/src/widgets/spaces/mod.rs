@@ -280,7 +280,7 @@ fn window_view(space: &Space, window: &Window, settings: &Settings, cx: &Ctx) ->
     };
     let title = window_label(space, window, settings);
     let title_view = if window.is_focused && !title.is_empty() && settings.show_title {
-        text(title).size(13.0)
+        text(title).size(13.0).keyed(format!("title:{}", window.id))
     } else {
         Node::Empty
     };
@@ -289,6 +289,7 @@ fn window_view(space: &Space, window: &Window, settings: &Settings, cx: &Ctx) ->
         .pad(2.0)
         .bg(if selected { cx.theme.selected } else { Color::CLEAR }, Shape::Rounded(4.0))
         .msg("window", Arg::Str(format!("{}:{}", window.id, space.id)))
+        .keyed(format!("window:{}", window.id))
 }
 
 /// Items of a `script.<name>` widget configured with `space = "<id>"`.
@@ -304,10 +305,11 @@ fn badge_view(item: &ScriptItem, cx: &Ctx) -> Node {
         cells.push(text(label.clone()).size(13.0).color(if dim { primary.opacity(0.5) } else { primary }));
     }
     let n = hstack(3.0, cells).pad_edges(0.0, 0.0, 0.0, 5.0);
-    match &item.tooltip {
+    let n = match &item.tooltip {
         Some(t) => n.tooltip(t.clone()),
         None => n,
-    }
+    };
+    n.keyed(format!("badge:{}", item.id))
 }
 
 fn space_view(space: &Space, settings: &Settings, cx: &Ctx) -> Node {
@@ -334,7 +336,7 @@ fn space_view(space: &Space, settings: &Settings, cx: &Ctx) -> Node {
         let c = item.color.map_or(cx.theme.accent, |c| script::color(c, cx.theme, cx.theme.foreground));
         pill = pill.behind(shape_node(shape, c).animate(Animation::Blink));
     }
-    pill.bg(fill, shape).msg("space", Arg::Str(space.id.clone()))
+    pill.bg(fill, shape).msg("space", Arg::Str(space.id.clone())).keyed(format!("space:{}", space.id))
 }
 
 fn shape_node(s: Shape, fill: Color) -> Node {
@@ -386,6 +388,12 @@ impl Widget for SpacesWidget {
         let untitled = Settings { show_title: false, ..self.settings.clone() };
         let content = Node::FirstFitting(vec![pills(&self.settings), pills(&untitled)]);
         bar_item_padded(content, cx, 5.0).fg(cx.theme.foreground)
+    }
+
+    /// Zen mode changes `window.show-title`: keep the fetched spaces instead of starting empty.
+    fn reconfigure(&mut self, cfg: &Table) -> bool {
+        self.settings = Settings::from(cfg);
+        true
     }
 
     fn on_action(&mut self, name: &str, arg: &Arg) {

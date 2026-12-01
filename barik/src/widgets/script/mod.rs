@@ -139,7 +139,7 @@ impl Widget for ScriptWidget {
             .into_iter()
             .map(|run| {
                 let last = run.len() - 1;
-                hstack(1.0, run.iter().enumerate().map(|(i, item)| item_view(item, i > 0, i < last, &style)).collect())
+                hstack(1.0, run.iter().enumerate().map(|(i, item)| item_view(&self.name, item, i > 0, i < last, &style)).collect())
             })
             .collect();
         bar_item_padded(hstack(BarStyle::PILL_SPACING, runs), cx, 5.0)
@@ -158,7 +158,7 @@ impl Widget for ScriptWidget {
                     let last = run.len() - 1;
                     let node = hstack(
                         1.0,
-                        run.iter().enumerate().map(|(i, item)| item_view(item, i > 0, i < last, &style)).collect(),
+                        run.iter().enumerate().map(|(i, item)| item_view(&self.name, item, i > 0, i < last, &style)).collect(),
                     );
                     // A bare mark (a group's leading icon) hides without a row.
                     let rows = run.iter().filter(|i| i.label.is_some()).map(overflow_row).collect();
@@ -247,7 +247,11 @@ pub fn icon_view(icon: &Icon, size: f64, weight: Weight) -> Node {
     }
 }
 
-fn item_view(item: &Item, joined_leading: bool, joined_trailing: bool, style: &BarStyle) -> Node {
+fn item_view(widget: &str, item: &Item, joined_leading: bool, joined_trailing: bool, style: &BarStyle) -> Node {
+    item_node(item, joined_leading, joined_trailing, style).keyed(format!("script:{widget}:{}", item.id))
+}
+
+fn item_node(item: &Item, joined_leading: bool, joined_trailing: bool, style: &BarStyle) -> Node {
     let tooltip = |n: Node| match &item.tooltip {
         Some(t) => n.tooltip(t.clone()),
         None => n,

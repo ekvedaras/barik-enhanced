@@ -104,6 +104,7 @@ fn is_flex(node: &Node, axis: Axis) -> bool {
         | Node::Tooltip { child, .. }
         | Node::SecondaryTap { child, .. }
         | Node::Effect { child, .. }
+        | Node::Keyed { child, .. }
         | Node::Behind { child, .. } => is_flex(child, axis),
         Node::Fraction { child, .. } => is_flex(child, axis),
         Node::FirstFitting(children) => children.iter().any(|c| is_flex(c, axis)),
@@ -178,6 +179,7 @@ fn measure_node(node: &Node, p: Size, m: &Sizer) -> Size {
         | Node::Tooltip { child, .. }
         | Node::SecondaryTap { child, .. }
         | Node::Effect { child, .. }
+        | Node::Keyed { child, .. }
         | Node::Behind { child, .. } => size_of(child, p, m),
     }
 }
@@ -379,6 +381,11 @@ fn place(node: &Node, r: Rect, cx: &mut Cx) {
             if let Some(c) = fitting(children, Size::new(r.w, r.h), cx.m) {
                 place(c, r, cx);
             }
+        }
+        Node::Keyed { key, child } => {
+            cx.scene.draws.push(Draw::BeginGroup { key: key.clone(), rect: r });
+            place(child, r, cx);
+            cx.scene.draws.push(Draw::EndGroup);
         }
         Node::Behind { background, child } => {
             place(background, r, cx);
