@@ -10,6 +10,70 @@ in place.
 
 ![Menu Bar](resources/screenshots/menubar-full.png)
 
+## This fork
+
+This fork adds shell-script widgets, a CLI, zen mode and a few layout changes to Barik Enhanced. Releases attach a ready-built universal `Barik.zip` (bundle id `com.ekvedaras.Barik`, executable `Barik.app/Contents/MacOS/Barik`), built by `.github/workflows/release.yml` with `barik/scripts/bundle.sh`. The app has no update check: install new releases with whatever installed it.
+
+### Script widgets
+
+Any `script.<name>` id in `displayed` runs a command and draws the JSON it prints.
+
+```toml
+[widgets]
+displayed = ["default.spaces", "spacer", "script.uptime", "default.time"]
+
+[widgets.script.uptime]
+command = "~/.config/barik/scripts/uptime.sh"
+mode = "poll"          # poll: run every `interval` seconds; stream: one JSON document per output line
+interval = 60          # 0 = only at start and on events
+events = ["uptime_change", "system_woke"]   # `barik trigger <event>` re-runs it
+```
+
+```sh
+#!/bin/sh
+# ~/.config/barik/scripts/uptime.sh
+up=$(uptime | sed -E 's/.*up ([^,]*),.*/\1/')
+printf '{"items":[{"id":"up","icon":"sf:clock","label":"%s","color":"green","click":"open -b com.apple.ActivityMonitor"}]}\n' "$up"
+```
+
+Item fields: `id`, `icon` (`sf:<symbol>`, `app:<bundle id>`, `file:<path>`, `text:<chars>`), `label`, `color` (`accent`, `red`, ..., `#rrggbb`; tints the icon, the label stays primary unless `secondary`), `style` (`pill`/`plain`/`separator`), `outline`, `joined`, `animation` (`none`/`pulse`/`shake`/`spin`), `tooltip`, `click`, `right_click`, `popup` (rows of `icon`, `label`, `color`, `click`). `{"items":[]}` shows nothing. Scripts run with `/bin/bash -c`, `PATH=/run/current-system/sw/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin` and a 10 s timeout per poll. A widget table with `space = "<workspace>"` draws its items inside that workspace's pill in the Spaces widget; a `pulse` item there pulses the whole pill.
+
+### CLI
+
+```sh
+Barik.app/Contents/MacOS/Barik trigger <event>   # re-run scripts listening to <event>
+Barik.app/Contents/MacOS/Barik reload            # reload the config
+Barik.app/Contents/MacOS/Barik zen [on|off]      # toggle zen mode (no argument toggles)
+```
+
+`aerospace_workspace_change` refreshes the Spaces widget at once; send it from AeroSpace's `exec-on-workspace-change`.
+
+### Zen mode
+
+```toml
+[zen]
+hide = ["default.cpuram", "script.uptime"]
+
+[zen.widgets.default.time]   # merged over [widgets.default.time] while zen is on
+format = "HH:mm"
+```
+
+Toggle with `barik zen`, a right click on the clock, or "Zen Mode" in the bar's context menu. The state survives restarts.
+
+### Layout
+
+- When the left section runs into the right one, script items that do not fit hide behind a `+N` pill; clicking it lists them. Spaces drop their window titles first.
+- `notch`: a spacer as wide as the screen's camera notch, 0 elsewhere.
+- Popups sit centred under their widget on a Liquid Glass surface; Escape or a click on the bar closes them.
+
+### Smaller changes
+
+- `default.spaces`: `space.order = ["A", "B"]` (listed first, rest alphabetical) and `space.show-empty = true`; AeroSpace window order and icons by bundle id.
+- `default.time`: `calendar.events-inline = true` puts the next event left of the clock; it turns accent 5 min before start and becomes an accent pill for 2 min after; a click joins its Meet/Zoom/Teams link.
+- Volume and keyboard layout update on system notifications; volume reads the virtual main volume (Bluetooth headphones).
+- The battery popup has a Low Power Mode switch. It runs `sudo -n /usr/bin/pmset -a lowpowermode 0|1`, which needs a sudoers rule for exactly those two commands.
+- `height = "menu-bar"` uses the real menu bar height of the display.
+
 ## Features
 
 - **Visual configurator** — add, reorder, and remove widgets; changes apply instantly.

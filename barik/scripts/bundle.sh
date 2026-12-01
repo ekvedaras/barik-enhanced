@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds "Barik Enhanced.app" from the Rust crate. Run on macOS.
+# Builds "Barik.app" (this fork's bundle, id com.ekvedaras.Barik) from the Rust crate. Run on macOS.
 #   scripts/bundle.sh             # host-architecture build, ad-hoc signed
 #   UNIVERSAL=1 scripts/bundle.sh # arm64 + x86_64
 #   SIGN_ID="Developer ID Application: ..." scripts/bundle.sh   # real signature + hardened runtime
@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 ASSETS="$ROOT/assets/Assets.xcassets"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-APP="$ROOT/target/Barik Enhanced.app"
+APP="$ROOT/target/Barik.app"
 
 TARGETS="aarch64-apple-darwin"
 [ "$(uname -m)" = x86_64 ] && TARGETS="x86_64-apple-darwin"
@@ -23,7 +23,7 @@ done
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # shellcheck disable=SC2086
-lipo -create $BINS -output "$APP/Contents/MacOS/BarikEnhanced"
+lipo -create $BINS -output "$APP/Contents/MacOS/Barik"
 sed "s/__VERSION__/$VERSION/g" bundle/Info.plist > "$APP/Contents/Info.plist"
 
 ICONSET=$(mktemp -d)/AppIcon.iconset

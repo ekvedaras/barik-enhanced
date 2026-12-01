@@ -1,6 +1,6 @@
 [package]
 name = "barik-enhanced"
-version = "2.0.1"
+version = "2.0.1-ekvedaras.1"
 edition = "2021"
 description = "Barik Enhanced menu bar for macOS, rewritten in Rust"
 license = "MIT"
@@ -27,7 +27,6 @@ objc2-core-audio = { version = "0.3", features = ["block2", "dispatch2"] }
 objc2-core-audio-types = "0.3"
 objc2-security = "0.3"
 objc2-service-management = "0.3"
-objc2-user-notifications = "0.3"
 objc2-system-configuration = "0.3"
 dispatch2 = "0.3"
 block2 = "0.6"

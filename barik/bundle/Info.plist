@@ -5,17 +5,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Barik Enhanced</string>
+	<string>Barik</string>
 	<key>CFBundleExecutable</key>
-	<string>BarikEnhanced</string>
+	<string>Barik</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.mateocerquetella.BarikEnhanced</string>
+	<string>com.ekvedaras.Barik</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Barik Enhanced</string>
+	<string>Barik</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -34,6 +34,8 @@
 	<string>Copyright © 2026 Mateo Cerquetella</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>We need this permission for control of third-party media players via an interactive widget</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Script widgets run tools such as blueutil that connect and disconnect Bluetooth devices</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>We need this permission for displaying calendar events</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>

@@ -1,0 +1,24 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: barik
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+      - run: UNIVERSAL=1 scripts/bundle.sh
+      # --norsrc: no AppleDouble ._ files, which break the signature once unzipped by anything but ditto
+      - run: ditto -c -k --norsrc --keepParent target/Barik.app "$GITHUB_WORKSPACE/Barik.zip"
+      - run: gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE/Barik.zip" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
