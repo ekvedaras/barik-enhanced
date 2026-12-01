@@ -945,6 +945,23 @@ fn observe_system(popup_panel: &PopupPanel) -> Vec<Retained<ProtocolObject<dyn N
     });
     let distributed = NSDistributedNotificationCenter::defaultCenter();
     observe(&distributed, &NSString::from_str("AppleInterfaceThemeChangedNotification"), None, crate::sys::invalidate);
+    observe(&distributed, &NSString::from_str(crate::cli::RELOAD), None, || {
+        eprintln!("barik: reload requested");
+        with_app(App::reload);
+    });
+    let on_trigger = RcBlock::new(|n: NonNull<NSNotification>| {
+        if let Some(event) = super::push::object_string(unsafe { n.as_ref() }) {
+            crate::events::publish(&event);
+        }
+    });
+    tokens.push(unsafe {
+        distributed.addObserverForName_object_queue_usingBlock(
+            Some(&NSString::from_str(crate::cli::TRIGGER)),
+            None,
+            Some(&main_queue),
+            &on_trigger,
+        )
+    });
     tokens
 }
 
@@ -964,6 +981,7 @@ fn after_wake(delay_secs: f64) {
                 app.redraw();
             });
             poll::poke_all();
+            crate::events::publish(crate::events::SYSTEM_WOKE);
         });
     });
 }

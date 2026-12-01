@@ -2,8 +2,10 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 mod bar;
+mod cli;
 mod cmd;
 mod config;
+mod events;
 #[cfg(target_os = "macos")]
 mod http;
 mod perf;
@@ -17,6 +19,19 @@ mod widgets;
 mod platform;
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match cli::parse(&args) {
+        Ok(None) => {}
+        Ok(Some(_command)) => {
+            #[cfg(target_os = "macos")]
+            platform::push::post(&_command);
+            return;
+        }
+        Err(usage) => {
+            eprintln!("{usage}");
+            std::process::exit(64);
+        }
+    }
     #[cfg(target_os = "macos")]
     platform::app::run();
     #[cfg(not(target_os = "macos"))]
