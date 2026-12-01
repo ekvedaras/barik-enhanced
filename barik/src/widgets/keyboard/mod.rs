@@ -190,12 +190,19 @@ pub fn create(_cfg: &Table, _root: &Config) -> Box<dyn Widget> {
             sys::run_on_main(move || refresh_current(&s));
         },
     );
-    Box::new(KeyboardWidget { state, _poller: poller })
+    let poker = poller.poker();
+    let on_switch = crate::events::subscribe(move |e| {
+        if e == crate::events::INPUT_SOURCE_CHANGED {
+            poker.poke();
+        }
+    });
+    Box::new(KeyboardWidget { state, _poller: poller, _on_switch: on_switch })
 }
 
 struct KeyboardWidget {
     state: Shared<State>,
     _poller: Poller,
+    _on_switch: crate::events::Subscription,
 }
 
 /// Re-reads the current source after [`SWITCH_SETTLE`], waiting off the main thread.
@@ -213,7 +220,7 @@ fn refresh_after_switch(state: &Shared<State>) {
 }
 
 fn bar_view(current: &str, color: Color) -> Node {
-    text(current).size(10.0).weight(Weight::Semibold).mono().color(color).min_w(20.0)
+    text(current).size(13.0).color(color).min_w(20.0)
 }
 
 fn popup_view(st: &State) -> Node {

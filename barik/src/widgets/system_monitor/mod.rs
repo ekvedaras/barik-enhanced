@@ -402,14 +402,10 @@ fn cpuram_bar(s: &Stats, cfg: &CpuRamSettings, neutral: Color) -> Node {
         hstack(
             4.0,
             vec![
-                fixed_w(
-                    text(title).size(8.0).weight(Weight::Bold).mono().color(color.opacity(0.65)),
-                    23.0,
-                    Align::Start,
-                ),
+                text(title).size(8.0).weight(Weight::Bold).mono().color(color.opacity(0.65)),
                 fixed_w(
                     text(format!("{}%", whole(value))).size(9.0).weight(Weight::Semibold).mono().color(color),
-                    30.0,
+                    22.0,
                     Align::End,
                 ),
                 live_trace(tail(history, TRACE_LEN), color, Some(100.0)),

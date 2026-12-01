@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const SYSTEM_WOKE: &str = "system_woke";
+/// The selected keyboard input source changed.
+pub const INPUT_SOURCE_CHANGED: &str = "barik.input_source_changed";
 /// An app was activated, launched or quit.
 pub const APPS_CHANGED: &str = "barik.apps_changed";
 

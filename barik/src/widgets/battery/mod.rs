@@ -98,14 +98,23 @@ pub fn create(cfg: &Table, _root: &Config) -> Box<dyn Widget> {
             }
         },
     );
-    Box::new(BatteryWidget { state, settings: Settings::from_config(cfg), _poller: poller })
+    Box::new(BatteryWidget {
+        state,
+        settings: Settings::from_config(cfg),
+        low_power_failure: Shared::new(None),
+        _poller: poller,
+    })
 }
 
 struct BatteryWidget {
     state: Shared<BatteryInfo>,
     settings: Settings,
+    /// Why the last Low Power Mode change failed; `None` after one that worked.
+    low_power_failure: Shared<Option<String>>,
     _poller: Poller,
 }
+
+const TOGGLE_LOW_POWER: &str = "low-power";
 
 impl Widget for BatteryWidget {
     fn view(&self, cx: &Ctx) -> Node {
@@ -114,7 +123,46 @@ impl Widget for BatteryWidget {
     }
 
     fn popup(&self, _cx: &Ctx) -> Option<Node> {
-        Some(popup_content(&self.state.lock()))
+        let failure = self.low_power_failure.lock().clone();
+        Some(popup_content(&self.state.lock(), low_power::is_on(), failure.as_deref()))
+    }
+
+    fn on_action(&mut self, name: &str, _arg: &Arg) {
+        if name == TOGGLE_LOW_POWER {
+            low_power::set(!low_power::is_on(), self.low_power_failure.clone());
+        }
+    }
+}
+
+/// macOS Low Power Mode. Turning it on or off needs root, so it runs `sudo -n pmset`, which
+/// works only with a sudoers rule for exactly those commands (the dotfiles' nix-darwin config has it):
+///
+///     <user> ALL = (root) NOPASSWD: /usr/bin/pmset -a lowpowermode 0, /usr/bin/pmset -a lowpowermode 1
+mod low_power {
+    use super::Shared;
+    use std::time::Duration;
+
+    #[cfg(target_os = "macos")]
+    pub fn is_on() -> bool {
+        objc2_foundation::NSProcessInfo::processInfo().isLowPowerModeEnabled()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn is_on() -> bool {
+        false
+    }
+
+    pub fn set(on: bool, failure: Shared<Option<String>>) {
+        std::thread::spawn(move || {
+            let mode = if on { "1" } else { "0" };
+            let result = crate::cmd::run("/usr/bin/sudo", &["-n", "/usr/bin/pmset", "-a", "lowpowermode", mode], Duration::from_secs(10));
+            failure.set(match result {
+                Ok(out) if out.ok() => None,
+                Ok(_) => Some("Needs the pmset sudoers rule".to_owned()),
+                Err(e) => Some(format!("Could not run sudo: {e}")),
+            });
+            crate::sys::invalidate();
+        });
     }
 }
 
@@ -201,26 +249,57 @@ fn popup_color(b: &BatteryInfo) -> Color {
     level_color(level_kind(b, 20, 10), Color::WHITE)
 }
 
-fn popup_content(b: &BatteryInfo) -> Node {
-    let color = popup_color(b);
-    let mut layers = vec![Node::Shape {
-        shape: Shape::Circle,
-        fill: Color::CLEAR,
-        stroke: Some((Color::GRAY.opacity(0.3), 6.0)),
-        w: Some(60.0),
-        h: Some(60.0),
+/// Swift fork `BatteryPopup`: level, power source and a Low Power Mode switch.
+fn popup_content(b: &BatteryInfo, low_power: bool, failure: Option<&str>) -> Node {
+    let header = hstack(
+        12.0,
+        vec![
+            text("Battery").size(13.0).weight(Weight::Semibold),
+            spacer(),
+            text(format!("{}%", b.level)).size(13.0).mono_digits().color(popup_color(b)),
+        ],
+    );
+    let source = format!(
+        "Power Source: {}{}",
+        if b.plugged_in { "Power Adapter" } else { "Battery" },
+        if b.charging { " · Charging" } else { "" }
+    );
+    let mut tile = vec![hstack(
+        8.0,
+        vec![
+            symbol("battery.50percent").size(13.0).color(if low_power { Color::YELLOW } else { Color::WHITE }),
+            text("Low Power Mode").size(13.0),
+            spacer(),
+            switch(low_power).msg(TOGGLE_LOW_POWER, Arg::None),
+        ],
+    )];
+    if let Some(f) = failure {
+        tile.push(text(f).size(11.0).color(Color::ORANGE));
     }
-    .pad_edges(3.0, 3.0, 0.0, 0.0)];
-    layers.push(arc(60.0, 6.0, 0.0, b.level.clamp(0, 100) as f64 / 100.0, color).pad_edges(3.0, 3.0, 0.0, 0.0));
-    // `laptopcomputer` scaled to fit the 32pt inner area.
-    layers.push(symbol("laptopcomputer").size(20.0).color(Color::WHITE).frame(66.0, 66.0));
-    if b.plugged_in {
-        let icon = if b.charging { "bolt.fill" } else { "powerplug.portrait.fill" };
-        // Centered on the top of the ring (`offset(y: -30)`).
-        layers.push(symbol(icon).color(Color::WHITE).frame(66.0, 20.0).pad_edges(-7.0, 0.0, 0.0, 0.0));
-    }
-    zstack(layers).align(Align::Start).frame(66.0, 66.0).pad(27.0)
+    vstack(
+        12.0,
+        vec![
+            vstack(4.0, vec![header, text(source).size(11.0).color(Color::WHITE.opacity(0.6))]).align(Align::Start),
+            vstack(6.0, tile)
+                .align(Align::Start)
+                .pad_edges(10.0, 12.0, 10.0, 12.0)
+                .bg(Color::WHITE.opacity(0.1), Shape::Rounded(16.0)),
+        ],
+    )
+    .align(Align::Start)
+    .pad(20.0)
+    .width(280.0)
 }
+
+/// A small macOS switch.
+fn switch(on: bool) -> Node {
+    let knob = circle(14.0, Color::WHITE).pad(2.0);
+    let track = if on { Color::GREEN } else { Color::WHITE.opacity(0.25) };
+    zstack(vec![capsule(32.0, 18.0, track), knob])
+        .align(if on { Align::End } else { Align::Start })
+        .frame(32.0, 18.0)
+}
+
 
 #[cfg(target_os = "macos")]
 fn read_sources() -> Vec<RawSource> {
@@ -362,25 +441,15 @@ mod tests {
     }
 
     #[test]
-    fn popup_size_and_plug_icon() {
-        let sc = scene(&popup_content(&BatteryInfo { level: 50, charging: true, plugged_in: true }));
-        assert_eq!(sc.size, Size::new(120.0, 120.0));
-        let bolt = sc.draws.iter().find_map(|d| match d {
-            Draw::Symbol { name, rect, .. } if name == "bolt.fill" => Some(*rect),
-            _ => None,
-        });
-        // FakeMeasure symbols are 13pt; centered on y = 27 + 3.
-        assert_eq!(bolt.map(|r| r.y + r.h / 2.0), Some(30.0));
-        let ring = sc.draws.iter().find(|d| matches!(d, Draw::Arc { .. }));
+    fn popup_shows_level_source_and_the_low_power_switch() {
+        let b = BatteryInfo { level: 50, charging: true, plugged_in: true };
+        let sc = scene(&popup_content(&b, false, Some("Needs the pmset sudoers rule")));
+        let texts: Vec<String> =
+            sc.draws.iter().filter_map(|d| if let Draw::Text { text, .. } = d { Some(text.clone()) } else { None }).collect();
         assert_eq!(
-            ring,
-            Some(&Draw::Arc {
-                rect: Rect::new(30.0, 30.0, 60.0, 60.0),
-                line_width: 6.0,
-                start: 0.0,
-                sweep: 0.5,
-                color: Color::GREEN
-            })
+            texts,
+            vec!["Battery", "50%", "Power Source: Power Adapter · Charging", "Low Power Mode", "Needs the pmset sudoers rule"]
         );
+        assert!(sc.hits.iter().any(|h| h.action == Action::Msg(TOGGLE_LOW_POWER, Arg::None)));
     }
 }

@@ -10,9 +10,11 @@ mod imp {
         kAudioDevicePropertyMute, kAudioDevicePropertyVolumeScalar, kAudioHardwarePropertyDefaultInputDevice,
         kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
         kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioObjectUnknown,
-        AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyScope,
-        AudioObjectPropertySelector, AudioObjectSetPropertyData,
+        AudioObjectAddPropertyListenerBlock, AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
+        AudioObjectPropertyScope, AudioObjectPropertySelector, AudioObjectRemovePropertyListenerBlock,
+        AudioObjectSetPropertyData,
     };
+    use dispatch2::DispatchQueue;
     use objc2_core_foundation::{CFDictionary, CFRetained, CFString};
     use objc2_io_kit::{
         io_iterator_t, io_service_t, kIOMainPortDefault, IODisplayGetFloatParameter, IODisplaySetFloatParameter,
@@ -65,17 +67,118 @@ mod imp {
         .filter(|&id| id != kAudioObjectUnknown)
     }
 
+    /// `kAudioHardwareServiceDeviceProperty_VirtualMainVolume` ('vmvc', AudioToolbox): also exists on
+    /// devices that only expose per-channel volume, such as Bluetooth headphones.
+    const VIRTUAL_MAIN_VOLUME: AudioObjectPropertySelector = u32::from_be_bytes(*b"vmvc");
+
     pub fn read_volume() -> VolumeRead {
         let dev = default_device(false)?;
-        let level = get::<f32>(dev, address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput));
+        let level = get::<f32>(dev, address(VIRTUAL_MAIN_VOLUME, kAudioObjectPropertyScopeOutput))
+            .or_else(|| get::<f32>(dev, address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput)));
         let muted = get::<u32>(dev, address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput));
         Some((level, muted.map(|m| m != 0)))
     }
 
     pub fn set_volume(level: f32) -> bool {
         let Some(dev) = default_device(false) else { return false };
-        set(dev, address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput), level.clamp(0.0, 1.0));
+        set(dev, address(VIRTUAL_MAIN_VOLUME, kAudioObjectPropertyScopeOutput), level.clamp(0.0, 1.0));
         true
+    }
+
+    /// Calls `on_change` on the main queue when the default output device, its volume or its
+    /// mute changes: volume keys show at once instead of on the next poll. Main thread only.
+    pub struct OutputListener {
+        state: std::rc::Rc<std::cell::RefCell<ListenState>>,
+        system_block: block2::RcBlock<dyn Fn(u32, NonNull<AudioObjectPropertyAddress>)>,
+    }
+
+    struct ListenState {
+        device: AudioObjectID,
+        device_block: block2::RcBlock<dyn Fn(u32, NonNull<AudioObjectPropertyAddress>)>,
+    }
+
+    const DEVICE_SELECTORS: [AudioObjectPropertySelector; 2] = [VIRTUAL_MAIN_VOLUME, kAudioDevicePropertyMute];
+
+    fn system_address() -> AudioObjectPropertyAddress {
+        address(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal)
+    }
+
+    impl ListenState {
+        fn listen(&mut self, device: AudioObjectID, add: bool) {
+            for selector in DEVICE_SELECTORS {
+                let addr = address(selector, kAudioObjectPropertyScopeOutput);
+                let block = block2::RcBlock::as_ptr(&self.device_block);
+                unsafe {
+                    if add {
+                        AudioObjectAddPropertyListenerBlock(device, NonNull::from(&addr), Some(DispatchQueue::main()), block);
+                    } else {
+                        AudioObjectRemovePropertyListenerBlock(device, NonNull::from(&addr), Some(DispatchQueue::main()), block);
+                    }
+                }
+            }
+        }
+
+        fn follow_default_device(&mut self) {
+            let current = default_device(false).unwrap_or(kAudioObjectUnknown);
+            if current == self.device {
+                return;
+            }
+            if self.device != kAudioObjectUnknown {
+                self.listen(self.device, false);
+            }
+            if current != kAudioObjectUnknown {
+                self.listen(current, true);
+            }
+            self.device = current;
+        }
+    }
+
+    impl OutputListener {
+        pub fn new(on_change: impl Fn() + 'static) -> OutputListener {
+            let on_change = std::rc::Rc::new(on_change);
+            let device_change = on_change.clone();
+            let state = std::rc::Rc::new(std::cell::RefCell::new(ListenState {
+                device: kAudioObjectUnknown,
+                device_block: block2::RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| device_change()),
+            }));
+            let s = std::rc::Rc::downgrade(&state);
+            let system_block = block2::RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| {
+                if let Some(s) = s.upgrade() {
+                    s.borrow_mut().follow_default_device();
+                }
+                on_change();
+            });
+            let addr = system_address();
+            unsafe {
+                AudioObjectAddPropertyListenerBlock(
+                    kAudioObjectSystemObject as AudioObjectID,
+                    NonNull::from(&addr),
+                    Some(DispatchQueue::main()),
+                    block2::RcBlock::as_ptr(&system_block),
+                );
+            }
+            state.borrow_mut().follow_default_device();
+            OutputListener { state, system_block }
+        }
+    }
+
+    impl Drop for OutputListener {
+        fn drop(&mut self) {
+            let addr = system_address();
+            unsafe {
+                AudioObjectRemovePropertyListenerBlock(
+                    kAudioObjectSystemObject as AudioObjectID,
+                    NonNull::from(&addr),
+                    Some(DispatchQueue::main()),
+                    block2::RcBlock::as_ptr(&self.system_block),
+                );
+            }
+            let mut st = self.state.borrow_mut();
+            let device = st.device;
+            if device != kAudioObjectUnknown {
+                st.listen(device, false);
+            }
+        }
     }
 
     pub fn set_output_mute(muted: bool) -> bool {
@@ -143,6 +246,13 @@ mod imp {
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
+    pub struct OutputListener;
+
+    impl OutputListener {
+        pub fn new(_on_change: impl Fn() + 'static) -> OutputListener {
+            OutputListener
+        }
+    }
     use super::super::VolumeRead;
 
     pub fn read_volume() -> VolumeRead {

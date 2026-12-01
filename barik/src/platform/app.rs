@@ -1037,6 +1037,9 @@ fn observe_system(popup_panel: &PopupPanel) -> Vec<Retained<ProtocolObject<dyn N
     });
     let distributed = NSDistributedNotificationCenter::defaultCenter();
     observe(&distributed, &NSString::from_str("AppleInterfaceThemeChangedNotification"), None, crate::sys::invalidate);
+    observe(&distributed, &NSString::from_str("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), None, || {
+        crate::events::publish(crate::events::INPUT_SOURCE_CHANGED)
+    });
     observe(&distributed, &NSString::from_str(crate::cli::RELOAD), None, || {
         eprintln!("barik: reload requested");
         with_app(App::reload);

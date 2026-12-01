@@ -139,6 +139,7 @@ fn popup_frame(content: Vec<Node>) -> Node {
 struct VolumeWidget {
     state: Shared<Volume>,
     show_percentage: bool,
+    _output: device::OutputListener,
     _poller: Poller,
 }
 
@@ -153,9 +154,11 @@ pub fn create_volume(cfg: &Table, _root: &Config) -> Box<dyn Widget> {
             s.set(merge_volume(prev, device::read_volume()));
         },
     );
+    let poker = poller.poker();
     Box::new(VolumeWidget {
         state,
         show_percentage: config::get_bool(cfg, "show-percentage").unwrap_or(false),
+        _output: device::OutputListener::new(move || poker.poke()),
         _poller: poller,
     })
 }
@@ -369,7 +372,12 @@ mod tests {
     #[test]
     fn muted_volume_ignores_slider_drags() {
         let state = Shared::new(Volume { level: 0.3, muted: true });
-        let mut w = VolumeWidget { state: state.clone(), show_percentage: false, _poller: idle_poller() };
+        let mut w = VolumeWidget {
+            state: state.clone(),
+            show_percentage: false,
+            _output: device::OutputListener::new(|| {}),
+            _poller: idle_poller(),
+        };
         w.on_action("volume", &Arg::Num(0.9));
         assert_eq!(state.lock().level, 0.3);
     }

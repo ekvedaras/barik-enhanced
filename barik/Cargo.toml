@@ -23,7 +23,7 @@ objc2-event-kit = "0.3"
 objc2-core-location = "0.3"
 objc2-core-wlan = "0.3"
 objc2-io-kit = "0.3"
-objc2-core-audio = "0.3"
+objc2-core-audio = { version = "0.3", features = ["block2", "dispatch2"] }
 objc2-core-audio-types = "0.3"
 objc2-security = "0.3"
 objc2-service-management = "0.3"
