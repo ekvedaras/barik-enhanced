@@ -44,8 +44,14 @@ impl std::fmt::Display for CmdError {
 }
 
 pub fn run(program: &str, args: &[&str], timeout: Duration) -> Result<Output, CmdError> {
-    let child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args);
+    run_command(command, timeout)
+}
+
+/// [`run`] for a command with its own environment or working directory.
+pub fn run_command(mut command: Command, timeout: Duration) -> Result<Output, CmdError> {
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

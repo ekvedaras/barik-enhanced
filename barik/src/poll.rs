@@ -81,6 +81,25 @@ impl Poller {
     }
 }
 
+/// Pokes a poller from elsewhere (an event subscription) without keeping it alive.
+#[derive(Clone)]
+pub struct Poker(Weak<Inner>);
+
+impl Poker {
+    pub fn poke(&self) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.poked.store(true, Ordering::Release);
+            inner.wake();
+        }
+    }
+}
+
+impl Poller {
+    pub fn poker(&self) -> Poker {
+        Poker(Arc::downgrade(&self.inner))
+    }
+}
+
 impl Drop for Poller {
     fn drop(&mut self) {
         // Never join: a job blocked on I/O must not stall the main thread.

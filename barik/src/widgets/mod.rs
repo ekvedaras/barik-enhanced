@@ -30,6 +30,7 @@ mod nowplaying;
 mod opencode_usage;
 mod performance;
 mod pomodoro;
+pub mod script;
 mod spaces;
 mod syncthing;
 mod system_monitor;
@@ -107,6 +108,7 @@ pub fn create(id: &str, cfg: &Table, root: &Config) -> Option<Box<dyn Widget>> {
         "default.opencode-usage" => opencode_usage::create(cfg, root),
         "default.countdown" => countdown::create(cfg, root),
         "spacer" | "divider" | "system-banner" => return None,
+        other if other.starts_with(script::ID_PREFIX) => script::create(&other[script::ID_PREFIX.len()..], cfg),
         other => Box::new(Unknown(other.to_owned())),
     })
 }

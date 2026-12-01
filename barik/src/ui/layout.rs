@@ -101,7 +101,9 @@ fn is_flex(node: &Node, axis: Axis) -> bool {
         | Node::Clip(child)
         | Node::Fg { child, .. }
         | Node::Scope { child, .. }
-        | Node::Tooltip { child, .. } => is_flex(child, axis),
+        | Node::Tooltip { child, .. }
+        | Node::SecondaryTap { child, .. }
+        | Node::Animate { child, .. } => is_flex(child, axis),
         Node::Fraction { child, .. } => is_flex(child, axis),
         _ => false,
     }
@@ -170,7 +172,9 @@ fn measure_node(node: &Node, p: Size, m: &Sizer) -> Size {
         | Node::Clip(child)
         | Node::Fg { child, .. }
         | Node::Scope { child, .. }
-        | Node::Tooltip { child, .. } => size_of(child, p, m),
+        | Node::Tooltip { child, .. }
+        | Node::SecondaryTap { child, .. }
+        | Node::Animate { child, .. } => size_of(child, p, m),
     }
 }
 
@@ -306,7 +310,7 @@ fn place(node: &Node, r: Rect, cx: &mut Cx) {
                 stroke: Some((Color::BLACK.opacity(0.15), 0.5)),
             });
             let rect = cx.clipped(r);
-            cx.scene.hits.push(Hit { rect, action: Action::Slide(action), scope: cx.scope });
+            cx.scene.hits.push(Hit { rect, action: Action::Slide(action), scope: cx.scope, secondary: false });
         }
         Node::Stack { axis, spacing, align, children } => {
             let (sizes, _) = stack_sizes(*axis, *spacing, children, Size::new(r.w, r.h), cx.m);
@@ -359,8 +363,18 @@ fn place(node: &Node, r: Rect, cx: &mut Cx) {
         }
         Node::Tap { action, child } => {
             let rect = cx.clipped(r);
-            cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope });
+            cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope, secondary: false });
             place(child, r, cx);
+        }
+        Node::SecondaryTap { action, child } => {
+            let rect = cx.clipped(r);
+            cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope, secondary: true });
+            place(child, r, cx);
+        }
+        Node::Animate { animation, child } => {
+            cx.scene.draws.push(Draw::BeginAnimation { rect: r, animation: *animation });
+            place(child, r, cx);
+            cx.scene.draws.push(Draw::EndAnimation);
         }
         Node::Tooltip { text, child } => {
             let rect = cx.clipped(r);

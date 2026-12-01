@@ -36,6 +36,8 @@ impl Color {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub dark: bool,
+    /// The system accent colour; the platform layer sets it.
+    pub accent: Color,
     pub active: Color,
     pub no_active: Color,
     pub foreground: Color,
@@ -53,6 +55,7 @@ impl Theme {
         let pick = |light: Color, dark_c: Color| if dark { dark_c } else { light };
         Theme {
             dark,
+            accent: Color::BLUE,
             active: pick(rgba(1.0, 1.0, 1.0, 0.8), rgba(1.0, 1.0, 1.0, 0.4)),
             no_active: pick(rgba(1.0, 1.0, 1.0, 0.4), rgba(1.0, 1.0, 1.0, 0.1)),
             foreground: pick(rgba(0.0, 0.0, 0.0, 0.9), rgba(1.0, 1.0, 1.0, 0.9)),

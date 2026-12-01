@@ -90,12 +90,18 @@ pub enum ImageSrc {
     Bytes(Arc<Vec<u8>>),
     /// Icon of a running app, looked up by its localized name.
     AppIcon(String),
+    /// Icon of an installed app, by bundle id.
+    BundleIcon(String),
+    /// Image file; re-read when its modification time changes.
+    File(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     Rect,
     Rounded(f64),
+    /// Separate corner radii on the leading and trailing side, for segments of a joined pill.
+    RoundedSides { leading: f64, trailing: f64 },
     Capsule,
     Circle,
 }
@@ -152,6 +158,10 @@ pub enum AppAction {
 pub enum Action {
     /// Open or close the owning widget's popup, anchored at the tapped area.
     TogglePopup,
+    /// Like `TogglePopup` for a widget with one popup per part (a script widget's items):
+    /// the widget gets `on_action("popup", arg)` before its popup opens, and the same
+    /// `arg` closes it again.
+    PopupFor(Arg),
     /// Delivered to the owning widget's `on_action`.
     Msg(&'static str, Arg),
     /// Slider drag; delivered as `Msg(name, Num(0...1))`.
@@ -314,6 +324,25 @@ pub enum Node {
         value: f64,
         child: Box<Node>,
     },
+    /// Right click. Without one the bar shows its context menu.
+    SecondaryTap {
+        action: Action,
+        child: Box<Node>,
+    },
+    Animate {
+        animation: Animation,
+        child: Box<Node>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Animation {
+    /// Opacity between 1 and 0.4, one second each way.
+    Pulse,
+    /// A short wiggle, then a rest.
+    Shake,
+    /// One turn every 1.5 s.
+    Spin,
 }
 
 // MARK: builders
@@ -561,6 +590,14 @@ impl Node {
         Node::Tap { action, child: Box::new(self) }
     }
 
+    pub fn on_secondary_tap(self, action: Action) -> Node {
+        Node::SecondaryTap { action, child: Box::new(self) }
+    }
+
+    pub fn animate(self, animation: Animation) -> Node {
+        Node::Animate { animation, child: Box::new(self) }
+    }
+
     pub fn msg(self, name: &'static str, arg: Arg) -> Node {
         self.on_tap(Action::Msg(name, arg))
     }
@@ -617,6 +654,9 @@ pub enum Draw {
     Arc { rect: Rect, line_width: f64, start: f64, sweep: f64, color: Color },
     Clip(Rect),
     Unclip,
+    /// Draws up to the matching `EndAnimation` with the animation applied around `rect`.
+    BeginAnimation { rect: Rect, animation: Animation },
+    EndAnimation,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -624,6 +664,8 @@ pub struct Hit {
     pub rect: Rect,
     pub action: Action,
     pub scope: Option<usize>,
+    /// Right click.
+    pub secondary: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -649,9 +691,18 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Innermost hit region under the point.
+    /// Innermost left-click region under the point.
     pub fn hit(&self, x: f64, y: f64) -> Option<&Hit> {
-        self.hits.iter().rev().find(|h| h.rect.contains(x, y))
+        self.hits.iter().rev().find(|h| !h.secondary && h.rect.contains(x, y))
+    }
+
+    pub fn secondary_hit(&self, x: f64, y: f64) -> Option<&Hit> {
+        self.hits.iter().rev().find(|h| h.secondary && h.rect.contains(x, y))
+    }
+
+    /// Animated scenes are redrawn every frame while visible.
+    pub fn animated(&self) -> bool {
+        self.draws.iter().any(|d| matches!(d, Draw::BeginAnimation { .. }))
     }
 
     pub fn scroll_at(&self, x: f64, y: f64) -> Option<&ScrollArea> {
@@ -661,6 +712,7 @@ impl Scene {
 
 pub type ScrollOffsets = HashMap<&'static str, f64>;
 
+pub mod animation;
 mod layout;
 pub use layout::render;
 

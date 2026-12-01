@@ -3,7 +3,13 @@
 //! configurator window.
 
 use crate::theme::Color;
-use crate::ui::{Action, Align, Design, Draw, Font, Hit, ImageSrc, Measure, Rect, Scene, Shape, Size, Weight};
+use crate::ui::{
+    Action, Align, Animation, Design, Draw, Font, Hit, ImageSrc, Measure, Rect, Scene, Shape, Size, Weight,
+};
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2_core_graphics::CGContext;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -57,7 +63,11 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            draw_scene(&self.ivars().scene.borrow());
+            let scene = self.ivars().scene.borrow();
+            draw_scene(&scene);
+            if scene.animated() {
+                request_animation_frame();
+            }
         }
 
         #[unsafe(method(mouseDown:))]
@@ -97,7 +107,12 @@ define_class!(
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            if let Kind::Bar(_) = self.ivars().kind.get() {
+            let (x, y) = self.point(event);
+            let hit = self.ivars().scene.borrow().secondary_hit(x, y).cloned();
+            if let Some(h) = hit {
+                let anchor = self.screen_rect(h.rect);
+                super::app::dispatch(self.ivars().kind.get(), h.scope, h.action, anchor);
+            } else if let Kind::Bar(_) = self.ivars().kind.get() {
                 super::menu::show_context_menu(event, self);
             }
         }
@@ -316,6 +331,46 @@ fn data_image(bytes: &Arc<Vec<u8>>) -> Option<Retained<NSImage>> {
     })
 }
 
+fn bundle_icon(bundle_id: &str) -> Option<Retained<NSImage>> {
+    let key = format!("bundle:{bundle_id}");
+    ICONS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((img, at)) = c.get(&key) {
+            if img.is_some() || at.elapsed() < ICON_MISS_RETRY {
+                return img.clone();
+            }
+        }
+        if c.len() >= ICON_CACHE_LIMIT {
+            c.clear();
+        }
+        let ws = NSWorkspace::sharedWorkspace();
+        let img = ws
+            .URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))
+            .and_then(|url| url.path())
+            .map(|path| ws.iconForFile(&path));
+        c.insert(key, (img.clone(), Instant::now()));
+        img
+    })
+}
+
+/// Keyed by modification time, so a script can rewrite the same file.
+fn file_image(path: &str) -> Option<Retained<NSImage>> {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let key = format!("file:{path}@{modified:?}");
+    ICONS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((img, _)) = c.get(&key) {
+            return img.clone();
+        }
+        if c.len() >= ICON_CACHE_LIMIT {
+            c.clear();
+        }
+        let img = NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path));
+        c.insert(key, (img.clone(), Instant::now()));
+        img
+    })
+}
+
 fn app_icon(name: &str) -> Option<Retained<NSImage>> {
     ICONS.with(|c| {
         let mut c = c.borrow_mut();
@@ -389,6 +444,7 @@ fn path_for(shape: Shape, r: Rect) -> Retained<NSBezierPath> {
     match shape {
         Shape::Rect => NSBezierPath::bezierPathWithRect(rect),
         Shape::Rounded(radius) => NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius),
+        Shape::RoundedSides { leading, trailing } => rounded_sides(r, leading, trailing),
         Shape::Capsule => {
             let radius = r.w.min(r.h) / 2.0;
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius)
@@ -425,6 +481,8 @@ pub fn draw_scene(scene: &Scene) {
                 let img = match src {
                     ImageSrc::Bytes(b) => data_image(b),
                     ImageSrc::AppIcon(name) => app_icon(name),
+                    ImageSrc::BundleIcon(id) => bundle_icon(id),
+                    ImageSrc::File(path) => file_image(path),
                 };
                 if let Some(img) = img {
                     draw_image(&img, *rect, *radius);
@@ -451,8 +509,101 @@ pub fn draw_scene(scene: &Scene) {
                 NSBezierPath::bezierPathWithRect(ns_rect(*r)).addClip();
             }
             Draw::Unclip => restore(),
+            Draw::BeginAnimation { rect, animation } => begin_animation(*rect, *animation),
+            Draw::EndAnimation => end_animation(),
         }
     }
+}
+
+fn rounded_sides(r: Rect, leading: f64, trailing: f64) -> Retained<NSBezierPath> {
+    let limit = r.w.min(r.h) / 2.0;
+    let (l, t) = (leading.min(limit), trailing.min(limit));
+    let p = NSBezierPath::bezierPath();
+    let pt = NSPoint::new;
+    p.moveToPoint(pt(r.x + l, r.y));
+    p.lineToPoint(pt(r.x + r.w - t, r.y));
+    p.curveToPoint_controlPoint1_controlPoint2(pt(r.x + r.w, r.y + t), pt(r.x + r.w, r.y), pt(r.x + r.w, r.y));
+    p.lineToPoint(pt(r.x + r.w, r.y + r.h - t));
+    p.curveToPoint_controlPoint1_controlPoint2(
+        pt(r.x + r.w - t, r.y + r.h),
+        pt(r.x + r.w, r.y + r.h),
+        pt(r.x + r.w, r.y + r.h),
+    );
+    p.lineToPoint(pt(r.x + l, r.y + r.h));
+    p.curveToPoint_controlPoint1_controlPoint2(pt(r.x, r.y + r.h - l), pt(r.x, r.y + r.h), pt(r.x, r.y + r.h));
+    p.lineToPoint(pt(r.x, r.y + l));
+    p.curveToPoint_controlPoint1_controlPoint2(pt(r.x + l, r.y), pt(r.x, r.y), pt(r.x, r.y));
+    p.closePath();
+    p
+}
+
+// MARK: animation
+
+fn animation_clock() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+fn begin_animation(r: Rect, animation: Animation) {
+    save();
+    if reduce_motion() {
+        return;
+    }
+    let Some(ctx) = NSGraphicsContext::currentContext() else { return };
+    let cg: Retained<CGContext> = ctx.CGContext();
+    let t = animation_clock();
+    match animation {
+        Animation::Pulse => {
+            CGContext::set_alpha(Some(&cg), crate::ui::animation::pulse_opacity(t));
+            unsafe { CGContext::begin_transparency_layer(Some(&cg), None) };
+            PULSE_LAYERS.with(|n| n.set(n.get() + 1));
+            return;
+        }
+        Animation::Shake => CGContext::translate_ctm(Some(&cg), crate::ui::animation::shake_offset(t), 0.0),
+        Animation::Spin => {
+            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            CGContext::translate_ctm(Some(&cg), cx, cy);
+            CGContext::rotate_ctm(Some(&cg), crate::ui::animation::spin_angle(t));
+            CGContext::translate_ctm(Some(&cg), -cx, -cy);
+        }
+    }
+    PULSE_LAYERS.with(|n| n.set(n.get() << 1));
+}
+
+fn end_animation() {
+    // Low bit per nesting level: 1 when that level opened a transparency layer.
+    let opened_layer = PULSE_LAYERS.with(|n| {
+        let v = n.get();
+        n.set(v >> 1);
+        v & 1 == 1
+    });
+    if opened_layer {
+        if let Some(ctx) = NSGraphicsContext::currentContext() {
+            CGContext::end_transparency_layer(Some(&ctx.CGContext()));
+        }
+    }
+    restore();
+}
+
+thread_local! {
+    static PULSE_LAYERS: Cell<u64> = const { Cell::new(0) };
+}
+
+static FRAME_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// About 30 frames a second while an animated scene is on screen.
+fn request_animation_frame() {
+    if FRAME_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = DispatchQueue::main().after(DispatchTime::NOW.time(33_000_000), || {
+        FRAME_PENDING.store(false, Ordering::Release);
+        super::app::animation_frame();
+    });
 }
 
 fn draw_image(img: &NSImage, r: Rect, radius: f64) {

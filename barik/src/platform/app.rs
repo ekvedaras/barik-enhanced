@@ -67,6 +67,8 @@ enum PopupOwner {
 
 struct Popup {
     owner: PopupOwner,
+    /// Which part of the owner opened it, see [`Action::PopupFor`].
+    part: Arg,
     /// Tapped area in screen coordinates.
     anchor: Rect,
     scroll: ScrollOffsets,
@@ -288,7 +290,11 @@ impl App {
                     .is_some_and(|n| &*n == unsafe { NSAppearanceNameDarkAqua })
             }
         };
-        Theme::new(dark)
+        let mut theme = Theme::new(dark);
+        if let Some(accent) = NSColor::controlAccentColor().colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace()) {
+            theme.accent = crate::theme::rgba(accent.redComponent(), accent.greenComponent(), accent.blueComponent(), 1.0);
+        }
+        theme
     }
 
     /// Rebuilds widget instances to match `widgets.displayed`, keeping any
@@ -522,8 +528,8 @@ impl App {
         NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
     }
 
-    fn toggle_popup(&mut self, owner: PopupOwner, anchor: Rect) {
-        if self.popup.as_ref().is_some_and(|p| p.owner == owner) {
+    fn toggle_popup(&mut self, owner: PopupOwner, anchor: Rect, part: Arg) {
+        if self.popup.as_ref().is_some_and(|p| p.owner == owner && p.part == part) {
             return self.close_popup();
         }
         self.close_popup();
@@ -531,12 +537,15 @@ impl App {
             PopupOwner::Widget(idx) => {
                 let Some(inst) = self.instances.get_mut(idx) else { return };
                 let Some(w) = inst.widget.as_mut() else { return };
+                if part != Arg::None {
+                    guarded("on_action", &inst.item.id, || w.on_action("popup", &part));
+                }
                 guarded("popup_visibility", &inst.item.id, || w.popup_visibility(true));
             }
             PopupOwner::Settings => self.launch_at_login = launch_at_login_enabled(),
             PopupOwner::Changelog => {}
         }
-        self.popup = Some(Popup { owner, anchor, scroll: ScrollOffsets::new() });
+        self.popup = Some(Popup { owner, part, anchor, scroll: ScrollOffsets::new() });
         let theme = self.theme();
         self.redraw_popup(&theme);
         if self.popup.is_some() {
@@ -628,7 +637,7 @@ impl App {
 
     fn host_msg(&mut self, kind: Kind, name: &str, arg: &Arg, anchor: Rect) {
         match name {
-            msg::BANNER_CHANGELOG => self.toggle_popup(PopupOwner::Changelog, anchor),
+            msg::BANNER_CHANGELOG => self.toggle_popup(PopupOwner::Changelog, anchor, Arg::None),
             msg::BANNER_DISMISS => self.banner.update(|b| b.whats_new = false),
             msg::BANNER_UPDATE => {
                 crate::sys::open_url("https://github.com/MateoCerquetella/barik-enhanced/releases/latest")
@@ -651,7 +660,7 @@ impl App {
         match action {
             AppAction::ShowSettings => {
                 if let Some(a) = anchor {
-                    self.toggle_popup(PopupOwner::Settings, a)
+                    self.toggle_popup(PopupOwner::Settings, a, Arg::None)
                 }
             }
             AppAction::Configure => {
@@ -701,6 +710,18 @@ pub fn redraw() {
     }
 }
 
+/// Redraws the current scenes for animations, without laying anything out again.
+pub fn animation_frame() {
+    with_app(|app| {
+        for s in &app.screens {
+            s.bar_view.setNeedsDisplay(true);
+        }
+        if app.popup.is_some() {
+            app.popup_view.setNeedsDisplay(true);
+        }
+    });
+}
+
 pub fn app_action(action: AppAction, anchor: Option<Rect>) {
     with_app(move |app| app.app_action(action, anchor));
 }
@@ -732,7 +753,12 @@ pub fn dispatch(kind: Kind, scope: Option<usize>, action: Action, anchor: Rect) 
         match action {
             Action::TogglePopup => {
                 if let Some(idx) = scope {
-                    app.toggle_popup(PopupOwner::Widget(idx), anchor);
+                    app.toggle_popup(PopupOwner::Widget(idx), anchor, Arg::None);
+                }
+            }
+            Action::PopupFor(part) => {
+                if let Some(idx) = scope {
+                    app.toggle_popup(PopupOwner::Widget(idx), anchor, part);
                 }
             }
             Action::Msg(name, arg) => app.host_msg(kind, name, &arg, anchor),
