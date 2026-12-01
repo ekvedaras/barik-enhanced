@@ -11,6 +11,7 @@ use crate::ui::transition::{self, Frames};
 use objc2::sel;
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
 use objc2_quartz_core::CADisplayLink;
+use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions};
 use std::sync::OnceLock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -52,6 +53,8 @@ pub struct Ivars {
     drawn: RefCell<Frames>,
     /// Paces animation frames to the display's refresh; paused while nothing animates.
     link: RefCell<Option<Retained<CADisplayLink>>>,
+    /// Pointer position over a popup, for hover highlights.
+    hover: Cell<Option<(f64, f64)>>,
     pressed: RefCell<Option<Hit>>,
     tooltips: RefCell<Vec<Retained<NSString>>>,
 }
@@ -95,7 +98,9 @@ define_class!(
                 }
                 None => {
                     let dirty = Rect::new(dirty.origin.x, dirty.origin.y, dirty.size.width, dirty.size.height);
+                    HOVER.with(|h| h.set(self.hovered(&scene)));
                     draw_scene_in(&scene, Some(dirty), None, &mut drawn);
+                    HOVER.with(|h| h.set(None));
                 }
             }
             *self.ivars().drawn.borrow_mut() = drawn;
@@ -169,6 +174,40 @@ define_class!(
             }
         }
 
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.set_hover(Some(self.point(event)));
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.set_hover(None);
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), updateTrackingAreas];
+            }
+            if self.ivars().kind.get() != Kind::Popup || !self.trackingAreas().is_empty() {
+                return;
+            }
+            let options = NSTrackingAreaOptions::MouseMoved
+                | NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::ActiveAlways
+                | NSTrackingAreaOptions::InVisibleRect;
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    NSZeroRect,
+                    options,
+                    Some(self),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+        }
+
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             self.ivars().kind.get() == Kind::Popup
@@ -203,6 +242,7 @@ impl CanvasView {
             moving: RefCell::new(None),
             drawn: RefCell::new(Frames::default()),
             link: RefCell::new(None),
+            hover: Cell::new(None),
             pressed: RefCell::new(None),
             tooltips: RefCell::new(Vec::new()),
         });
@@ -252,6 +292,35 @@ impl CanvasView {
         }
         let removed = transition::removed_groups(&old, &to);
         *self.ivars().moving.borrow_mut() = Some(Moving { start: Instant::now(), from, removed });
+    }
+
+    fn set_hover(&self, at: Option<(f64, f64)>) {
+        let scene = self.ivars().scene.borrow();
+        let before = self.ivars().hover.get().and_then(|(x, y)| scene.hit(x, y).map(|h| h.draw_at));
+        let after = at.and_then(|(x, y)| scene.hit(x, y).map(|h| h.draw_at));
+        drop(scene);
+        self.ivars().hover.set(at);
+        if before != after {
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    /// The tap region under the pointer, highlighted like a menu item: accent on a full-width
+    /// row, a light fill on a small button. Sliders show none.
+    fn hovered(&self, scene: &Scene) -> Option<(usize, Rect, Color)> {
+        let (x, y) = self.ivars().hover.get()?;
+        let h = scene.hit(x, y)?;
+        if matches!(h.action, Action::Slide(_)) {
+            return None;
+        }
+        let row = h.rect.w >= scene.size.w * 0.6;
+        if row {
+            // Inset like a macOS menu item, so the highlight floats inside the popup's edges.
+            let inset = (6.0 - h.rect.x).max(0.0).max(6.0 - (scene.size.w - h.rect.x - h.rect.w));
+            let r = Rect::new(h.rect.x + inset, h.rect.y, h.rect.w - 2.0 * inset, h.rect.h);
+            return Some((h.draw_at, r, super::app::accent()));
+        }
+        Some((h.draw_at, h.rect, Color::WHITE.opacity(0.12)))
     }
 
     fn run_frames(&self, on: bool) {
@@ -696,10 +765,20 @@ fn intersects(a: &Rect, b: &Rect) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
+thread_local! {
+    /// The hover highlight of the scene being drawn: (draw index, rect, colour).
+    static HOVER: Cell<Option<(usize, Rect, Color)>> = const { Cell::new(None) };
+}
+
 /// Draws the scene, skipping what lies outside `dirty`: animation frames redraw small areas.
 fn draw_scene_in(scene: &Scene, dirty: Option<Rect>, moving: Option<(&Frames, f64)>, drawn: &mut Frames) {
     let outside = |r: &Rect| dirty.is_some_and(|d| !intersects(r, &d));
-    for d in &scene.draws {
+    let hover = HOVER.with(Cell::get);
+    for (i, d) in scene.draws.iter().enumerate() {
+        if let Some((_, rect, color)) = hover.filter(|(at, _, _)| *at == i) {
+            ns_color(color).setFill();
+            path_for(Shape::Rounded(10.0), rect).fill();
+        }
         match d {
             Draw::Text { rect, .. }
             | Draw::Symbol { rect, .. }

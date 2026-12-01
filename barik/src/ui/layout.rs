@@ -316,7 +316,8 @@ fn place(node: &Node, r: Rect, cx: &mut Cx) {
                 stroke: Some((Color::BLACK.opacity(0.15), 0.5)),
             });
             let rect = cx.clipped(r);
-            cx.scene.hits.push(Hit { rect, action: Action::Slide(action), scope: cx.scope, secondary: false });
+            let draw_at = cx.scene.draws.len();
+            cx.scene.hits.push(Hit { rect, action: Action::Slide(action), scope: cx.scope, secondary: false, draw_at });
         }
         Node::Stack { axis, spacing, align, children } => {
             let (sizes, _) = stack_sizes(*axis, *spacing, children, Size::new(r.w, r.h), cx.m);
@@ -369,12 +370,14 @@ fn place(node: &Node, r: Rect, cx: &mut Cx) {
         }
         Node::Tap { action, child } => {
             let rect = cx.clipped(r);
-            cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope, secondary: false });
+            let draw_at = cx.scene.draws.len();
+            cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope, secondary: false, draw_at });
             place(child, r, cx);
         }
         Node::SecondaryTap { action, child } => {
             let rect = cx.clipped(r);
-            cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope, secondary: true });
+            let draw_at = cx.scene.draws.len();
+            cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope, secondary: true, draw_at });
             place(child, r, cx);
         }
         Node::FirstFitting(children) => {

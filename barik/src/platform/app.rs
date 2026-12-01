@@ -289,7 +289,8 @@ impl App {
             ]
         };
         configure_overlay(&popup_panel, level(CGWindowLevelKey::FloatingWindowLevelKey));
-        popup_panel.setHasShadow(true);
+        // Liquid Glass draws its own rounded shadow; the window's would be square.
+        popup_panel.setHasShadow(false);
         let popup_view = CanvasView::new(mtm, Kind::Popup, frame);
         let popup_surface = popup_surface(mtm, &popup_view, frame);
         // Popup content is drawn white on the dark surface, whatever the system appearance.
@@ -793,6 +794,13 @@ pub fn redraw() {
             app.redraw();
         });
     }
+}
+
+/// The system accent colour, for hover highlights.
+pub fn accent() -> Color {
+    NSColor::controlAccentColor()
+        .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
+        .map_or(Color::BLUE, |c| crate::theme::rgba(c.redComponent(), c.greenComponent(), c.blueComponent(), 1.0))
 }
 
 pub fn close_popup() {

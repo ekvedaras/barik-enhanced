@@ -707,6 +707,8 @@ pub struct Hit {
     pub scope: Option<usize>,
     /// Right click.
     pub secondary: bool,
+    /// Index in `Scene::draws` where the tapped content starts: a hover highlight goes behind it.
+    pub draw_at: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
