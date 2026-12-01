@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-mod links;
+pub(crate) mod links;
 mod model;
 
 use model::{Auth, MeetingEvent};

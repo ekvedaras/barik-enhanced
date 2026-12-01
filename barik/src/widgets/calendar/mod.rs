@@ -14,6 +14,7 @@ pub(super) mod logic;
 pub(super) mod mac;
 
 use logic::MonthInfo;
+use super::meetings::links::{self, MeetingLink};
 
 const TIME_TICK: Duration = Duration::from_secs(5);
 const EVENTS_TICK: Duration = Duration::from_secs(30);
@@ -71,10 +72,18 @@ struct Row {
     color: Color,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct NextEvent {
+    text: String,
+    start: f64,
+    all_day: bool,
+    link: Option<MeetingLink>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Data {
-    /// Bar subtitle, `None` without an event or with `show-events = false`.
-    next_text: Option<String>,
+    /// `None` without an event or with `show-events = false`.
+    next: Option<NextEvent>,
     today: Vec<Row>,
     tomorrow: Vec<Row>,
     month: MonthInfo,
@@ -86,6 +95,8 @@ struct Settings {
     time_zone: Option<String>,
     calendar_format: String,
     show_events: bool,
+    /// Puts the next event left of the clock, so the widget fits a one-line bar.
+    events_inline: bool,
     allow: Vec<String>,
     deny: Vec<String>,
 }
@@ -104,14 +115,22 @@ impl Settings {
             time_zone: config::get_str(cfg, "time-zone").map(str::to_owned),
             calendar_format: config::get_str(cfg, "calendar.format").unwrap_or("J:mm").to_owned(),
             show_events: config::get_bool(cfg, "calendar.show-events").unwrap_or(true),
+            events_inline: config::get_bool(cfg, "calendar.events-inline").unwrap_or(false),
             allow: list("calendar.allow-list"),
             deny: list("calendar.deny-list"),
         }
     }
 }
 
+/// The formatted time and the moment it was formatted, which event urgency is measured against.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Clock {
+    text: String,
+    now: f64,
+}
+
 struct TimeWidget {
-    time: Shared<String>,
+    time: Shared<Clock>,
     data: Shared<Data>,
     /// What the pollers were built with; anything but the variant changing
     /// needs a rebuild.
@@ -129,7 +148,7 @@ pub fn create(cfg: &Table, _root: &Config) -> Box<dyn Widget> {
 fn build(cfg: &Table) -> TimeWidget {
     let settings = Settings::from(cfg);
     let variant = Variant::from_config(cfg);
-    let time = Shared::new(String::new());
+    let time = Shared::new(Clock::default());
     let data = Shared::new(Data::default());
     let lists_visible = Arc::new(AtomicBool::new(variant.lists_events()));
 
@@ -159,14 +178,19 @@ fn build(cfg: &Table) -> TimeWidget {
 }
 
 #[cfg(target_os = "macos")]
-fn time_job(s: &Settings) -> impl FnMut() -> String + Send + 'static {
+fn time_job(s: &Settings) -> impl FnMut() -> Clock + Send + 'static {
     let formatter = mac::template_formatter(&s.format, s.time_zone.as_deref());
-    move || objc2::rc::autoreleasepool(|_| mac::format(&formatter, mac::now()))
+    move || {
+        objc2::rc::autoreleasepool(|_| {
+            let now = mac::now();
+            Clock { text: mac::format(&formatter, now), now: now + logic::debug_now_offset() }
+        })
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn time_job(_: &Settings) -> impl FnMut() -> String + Send + 'static {
-    String::new
+fn time_job(_: &Settings) -> impl FnMut() -> Clock + Send + 'static {
+    Clock::default
 }
 
 #[cfg(target_os = "macos")]
@@ -197,15 +221,18 @@ fn events_job(
                 return Some(data);
             }
             let bounds = mac::day_bounds(now)?;
-            let events = store.events(bounds.start_of_today, bounds.end_of_tomorrow, false);
+            let events = store.events(bounds.start_of_today, bounds.end_of_tomorrow, s.show_events);
             let agenda = logic::agenda(&logic::filter_events(events, &s.allow, &s.deny), now, &bounds);
             if s.show_events {
-                data.next_text = agenda.next.map(|e| {
-                    if e.all_day {
-                        e.title
+                data.next = agenda.next.map(|e| NextEvent {
+                    link: links::detect(e.url.as_deref(), e.location.as_deref(), e.notes.as_deref()),
+                    text: if e.all_day {
+                        e.title.clone()
                     } else {
                         format!("{} ({})", e.title, mac::format(&event_fmt, e.start))
-                    }
+                    },
+                    start: e.start,
+                    all_day: e.all_day,
                 });
             }
             let row = |e: logic::RawEvent| {
@@ -235,9 +262,11 @@ fn events_job(
 
 impl Widget for TimeWidget {
     fn view(&self, cx: &Ctx) -> Node {
-        let time = self.time.lock().clone();
-        let next = self.data.lock().next_text.clone();
-        bar_item(bar_content(&time, next.as_deref(), cx.theme.foreground_outside), cx).popup_on_tap()
+        let clock = self.time.lock().clone();
+        let next = self.data.lock().next.clone();
+        let event = next.map(|e| event_view(&e, logic::urgency(e.start, e.all_day, clock.now), cx));
+        bar_item(bar_content(&clock.text, event, self.settings.events_inline, cx.theme.foreground_outside), cx)
+            .popup_on_tap()
     }
 
     fn popup(&self, _cx: &Ctx) -> Option<Node> {
@@ -246,6 +275,15 @@ impl Widget for TimeWidget {
     }
 
     fn on_action(&mut self, name: &str, arg: &Arg) {
+        if name == JOIN {
+            if let Some(link) = self.data.lock().next.as_ref().and_then(|e| e.link.clone()) {
+                links::join(&link, &mut |url| {
+                    crate::sys::open_url(url);
+                    true
+                });
+            }
+            return;
+        }
         if name != variant::MSG {
             return;
         }
@@ -282,12 +320,40 @@ impl TimeWidget {
     }
 }
 
-fn bar_content(time: &str, next: Option<&str>, fg: Color) -> Node {
-    let mut rows = vec![text(time).weight(Weight::Semibold).mono_digits()];
-    if let Some(n) = next {
-        rows.push(text(n).size(11.0).mono_digits().color(fg.opacity(0.8)));
+const JOIN: &str = "join";
+
+fn bar_content(time: &str, event: Option<Node>, inline: bool, fg: Color) -> Node {
+    let time = text(time).size(13.0).mono_digits();
+    match (event, inline) {
+        (Some(e), true) => hstack(8.0, vec![e, time]),
+        (Some(e), false) => vstack(0.0, vec![time, e]).align(Align::End),
+        (None, _) => time,
     }
-    vstack(0.0, rows).align(Align::End).color(fg)
+    .color(fg)
+}
+
+/// Accent text in the 5 minutes before the event, an accent pill in the first 2 minutes
+/// after it starts. A click joins its Meet/Zoom/Teams link, else opens the calendar.
+fn event_view(e: &NextEvent, urgency: logic::Urgency, cx: &Ctx) -> Node {
+    use logic::Urgency;
+    let fg = match urgency {
+        Urgency::Started => Color::BLACK,
+        Urgency::Soon => cx.theme.accent,
+        Urgency::None => cx.theme.foreground_outside.opacity(0.8),
+    };
+    let mut cells = Vec::new();
+    if let Some(link) = &e.link {
+        cells.push(symbol(link.service.symbol()).size(10.0).color(fg));
+    }
+    cells.push(text(e.text.clone()).size(13.0).mono_digits().color(fg));
+    let mut n = hstack(4.0, cells);
+    if urgency == Urgency::Started {
+        n = n.pad_edges(2.0, 6.0, 2.0, 6.0).bg(cx.theme.accent, Shape::Capsule);
+    }
+    match &e.link {
+        Some(link) => n.msg(JOIN, Arg::None).tooltip(format!("Join {}", link.service.display_name())),
+        None => n,
+    }
 }
 
 // MARK: popup
@@ -519,9 +585,33 @@ mod tests {
     }
 
     #[test]
-    fn bar_shows_event_line_only_when_present() {
-        assert_eq!(texts(&bar_content("Mon 30, 9:41", None, Color::WHITE)).len(), 1);
-        let t = texts(&bar_content("Mon 30, 9:41", Some("Standup (10:00)"), Color::WHITE));
-        assert_eq!(t[1], ("Standup (10:00)".to_string(), Weight::Regular));
+    fn bar_shows_event_below_the_clock_or_inline_before_it() {
+        assert_eq!(texts(&bar_content("Mon 30, 9:41", None, false, Color::WHITE)).len(), 1);
+        let event = || text("Standup (10:00)");
+        let below = texts(&bar_content("Mon 30, 9:41", Some(event()), false, Color::WHITE));
+        assert_eq!(below.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), vec!["Mon 30, 9:41", "Standup (10:00)"]);
+        let inline = texts(&bar_content("Mon 30, 9:41", Some(event()), true, Color::WHITE));
+        assert_eq!(inline.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), vec!["Standup (10:00)", "Mon 30, 9:41"]);
+    }
+
+    #[test]
+    fn event_view_by_urgency() {
+        let theme = Theme::new(true);
+        let config = Config::default();
+        let cx = Ctx { theme: &theme, config: &config };
+        let e = NextEvent {
+            text: "Standup (10:00)".into(),
+            start: 0.0,
+            all_day: false,
+            link: links::validated_link("https://meet.google.com/abc-defg-hij"),
+        };
+        let scene = |u| render(&event_view(&e, u, &cx), &FakeMeasure, Size::new(INF, 30.0), &ScrollOffsets::new(), Color::WHITE);
+        let started = scene(logic::Urgency::Started);
+        assert!(started.draws.iter().any(|d| matches!(d, Draw::Shape { fill, shape: Shape::Capsule, .. } if *fill == theme.accent)));
+        assert!(started.draws.iter().any(|d| matches!(d, Draw::Text { color, .. } if *color == Color::BLACK)));
+        let soon = scene(logic::Urgency::Soon);
+        assert!(soon.draws.iter().any(|d| matches!(d, Draw::Text { color, .. } if *color == theme.accent)));
+        assert_eq!(soon.hits[0].action, Action::Msg(JOIN, Arg::None));
+        assert_eq!(soon.tooltips[0].text, "Join Google Meet");
     }
 }

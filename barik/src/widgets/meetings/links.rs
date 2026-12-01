@@ -17,6 +17,14 @@ impl Service {
         }
     }
 
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Service::GoogleMeet => "Google Meet",
+            Service::Zoom => "Zoom",
+            Service::MicrosoftTeams => "Microsoft Teams",
+        }
+    }
+
     pub fn tint(self) -> crate::theme::Color {
         use crate::theme::Color;
         match self {

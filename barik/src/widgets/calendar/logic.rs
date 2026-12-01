@@ -19,6 +19,37 @@ pub struct RawEvent {
     pub notes: Option<String>,
 }
 
+/// How close the next event is: `Soon` in the 5 minutes before it starts,
+/// `Started` in the first 2 minutes after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Urgency {
+    None,
+    Soon,
+    Started,
+}
+
+const SOON_WINDOW: f64 = 5.0 * 60.0;
+const STARTED_WINDOW: f64 = 2.0 * 60.0;
+
+pub fn urgency(start: f64, all_day: bool, now: f64) -> Urgency {
+    let until_start = start - now;
+    if all_day {
+        Urgency::None
+    } else if until_start > 0.0 && until_start <= SOON_WINDOW {
+        Urgency::Soon
+    } else if until_start <= 0.0 && -until_start <= STARTED_WINDOW {
+        Urgency::Started
+    } else {
+        Urgency::None
+    }
+}
+
+/// `BARIK_DEBUG_NOW_OFFSET=<seconds>` in the app's environment shifts the "now" that
+/// urgency is measured against, so the colours can be checked without waiting for a meeting.
+pub fn debug_now_offset() -> f64 {
+    std::env::var("BARIK_DEBUG_NOW_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
+}
+
 /// Day boundaries from the user's calendar (DST-correct, so not `+ 86400`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DayBounds {
@@ -126,6 +157,19 @@ pub fn weeks(blanks: u32, days: u32) -> Vec<[Option<u32>; 7]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urgency_windows() {
+        let start = 1_000_000.0;
+        let u = |before: f64| urgency(start, false, start - before);
+        assert_eq!(u(301.0), Urgency::None);
+        assert_eq!(u(300.0), Urgency::Soon);
+        assert_eq!(u(1.0), Urgency::Soon);
+        assert_eq!(u(0.0), Urgency::Started);
+        assert_eq!(u(-120.0), Urgency::Started);
+        assert_eq!(u(-121.0), Urgency::None);
+        assert_eq!(urgency(start, true, start - 60.0), Urgency::None);
+    }
 
     const H: f64 = 3600.0;
 
