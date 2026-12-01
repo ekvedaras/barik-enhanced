@@ -1,5 +1,5 @@
 //! Views the host owns: the bar layout, settings menu, configurator,
-//! update/what's-new banner and changelog. Portable so layout is testable.
+//! what's-new banner and changelog. Portable so layout is testable.
 
 use crate::config::{Config, WidgetItem};
 use crate::theme::{Color, Theme};
@@ -13,59 +13,96 @@ const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
 pub mod msg {
     pub const BANNER_CHANGELOG: &str = "banner.changelog";
     pub const BANNER_DISMISS: &str = "banner.dismiss";
-    pub const BANNER_UPDATE: &str = "banner.update";
     pub const CFG_UP: &str = "cfg.up";
     pub const CFG_DOWN: &str = "cfg.down";
     pub const CFG_REMOVE: &str = "cfg.remove";
     pub const CFG_ADD: &str = "cfg.add";
+    pub const OVERFLOW: &str = "overflow";
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Banner {
     pub whats_new: bool,
-    pub update: Option<String>,
 }
 
-/// Swift `MenuBarView`: items before the first spacer/divider are a clipped
-/// left section; the rest, then time items, banner and gear, are pinned right.
+/// What one widget puts on the bar.
+pub enum BarView {
+    Whole(Node),
+    /// Pieces that may hide behind the `+N` pill, see [`crate::widgets::OverflowPart`].
+    Parts(Vec<crate::widgets::OverflowPart>),
+}
+
+/// The screen a bar is composed for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarScreen {
+    pub width: f64,
+    /// Width of the camera notch, 0 on screens without one.
+    pub notch_width: f64,
+}
+
+/// A composed bar and the popup rows of what its `+N` pill hides, each with its widget's index.
+pub struct Composed {
+    pub node: Node,
+    pub hidden: Vec<(usize, Node)>,
+}
+
+/// Room kept for the `+N` pill once anything overflows.
+const BADGE_RESERVE: f64 = 48.0;
+
+/// Swift `MenuBarView`: items before the first spacer/divider are the left section;
+/// the rest, then time items, banner and gear, are pinned right. The left section yields
+/// to the right one: script pieces that do not fit hide behind a `+N` pill.
+#[allow(clippy::too_many_arguments)]
 pub fn compose(
     config: &Config,
-    items: &[(usize, &WidgetItem, Node)],
+    items: &[(usize, &WidgetItem, BarView)],
     banner: &Banner,
     theme: &Theme,
     reservation: f64,
-) -> Node {
+    screen: BarScreen,
+    m: &dyn Measure,
+) -> Composed {
     let spacing = config.foreground.spacing;
-    let mut left = Vec::new();
+    let bar_h = config.foreground.resolved_height().max(1.0);
+    let mut left: Vec<(usize, BarView)> = Vec::new();
     let mut right = Vec::new();
     let mut time = Vec::new();
     let mut split = false;
     let mut banner_shown = false;
-    for (idx, item, node) in items {
-        let node = match item.id.as_str() {
-            "spacer" | "divider" if !split => {
+    for (idx, item, view) in items {
+        let node = match (item.id.as_str(), view) {
+            ("spacer" | "divider", _) if !split => {
                 split = true;
                 continue;
             }
-            "spacer" => Node::Spacer(8.0),
-            "divider" => capsule(2.0, 15.0, theme.active),
-            "system-banner" => {
+            ("spacer", _) => Node::Spacer(8.0),
+            ("divider", _) => capsule(2.0, 15.0, theme.active),
+            ("notch", _) => Node::Empty.width(screen.notch_width),
+            ("system-banner", _) => {
                 banner_shown = true;
                 banner_view(banner)
             }
-            _ => node.clone().scope(*idx),
+            (_, BarView::Parts(parts)) if !split => {
+                let parts = parts
+                    .iter()
+                    .map(|p| crate::widgets::OverflowPart { node: p.node.clone().scope(*idx), rows: p.rows.clone() })
+                    .collect();
+                left.push((*idx, BarView::Parts(parts)));
+                continue;
+            }
+            (_, BarView::Parts(parts)) => hstack(4.0, parts.iter().map(|p| p.node.clone()).collect()).scope(*idx),
+            (_, BarView::Whole(node)) => node.clone().scope(*idx),
         };
         if item.id == "default.time" {
             time.push(node);
         } else if split {
             right.push(node);
         } else {
-            left.push(node);
+            left.push((*idx, BarView::Whole(node)));
         }
     }
 
-    let mut pinned = vec![spacer()];
-    pinned.extend(right);
+    let mut pinned = right;
     pinned.extend(time);
     if !banner_shown {
         pinned.push(banner_view(banner));
@@ -78,15 +115,107 @@ pub fn compose(
             .on_tap(Action::App(AppAction::ShowSettings))
             .pad_edges(0.0, 8.0, 0.0, 0.0),
     );
+    let measure = |n: &Node, w: f64| render(n, m, Size::new(w, bar_h), &ScrollOffsets::new(), Color::WHITE).size.w;
+    let right_w = measure(&hstack(spacing, pinned.clone()), INF);
+    let room = screen.width - config.foreground.horizontal_padding - reservation - right_w - spacing;
 
-    zstack(vec![
-        hstack(spacing, left).clip().fill_w(Align::Start).fill_h().pad_edges(0.0, 0.0, 0.0, 180.0),
-        hstack(spacing, pinned).fill_w(Align::End).fill_h(),
-    ])
-    .align(Align::Start)
-    .height(config.foreground.resolved_height().max(1.0))
-    .pad_edges(0.0, config.foreground.horizontal_padding, 0.0, reservation)
-    .fg(theme.foreground_outside)
+    let (left_nodes, hidden) = fit_left(left, room, spacing, &measure);
+    let mut left_nodes = left_nodes;
+    let listed = hidden.len();
+    if listed > 0 {
+        left_nodes.push(overflow_badge(listed, bar_h, theme));
+    }
+    let mut row = vec![hstack(spacing, left_nodes).clip(), spacer()];
+    row.push(hstack(spacing, pinned));
+    let node = hstack(0.0, row)
+        .fill_h()
+        .height(bar_h)
+        .pad_edges(0.0, config.foreground.horizontal_padding, 0.0, reservation)
+        .fg(theme.foreground_outside);
+    Composed { node, hidden }
+}
+
+/// Lays out the left section within `room`: whole widgets always show (a widget that can
+/// shrink, like spaces dropping window titles, gets the room left), pieces that end past
+/// the room left for the `+N` pill hide from the first that does not fit.
+fn fit_left(
+    left: Vec<(usize, BarView)>,
+    room: f64,
+    spacing: f64,
+    measure: &dyn Fn(&Node, f64) -> f64,
+) -> (Vec<Node>, Vec<(usize, Node)>) {
+    let natural: f64 = left
+        .iter()
+        .map(|(_, v)| match v {
+            BarView::Whole(n) => measure(n, INF) + spacing,
+            BarView::Parts(parts) => parts.iter().map(|p| measure(&p.node, INF) + spacing).sum(),
+        })
+        .sum::<f64>()
+        - spacing;
+    let overflowing = natural > room;
+    let limit = if overflowing { room - BADGE_RESERVE - spacing } else { room };
+    let mut x = 0.0;
+    let mut hiding = false;
+    let mut nodes = Vec::new();
+    let mut hidden = Vec::new();
+    for (idx, view) in left {
+        match view {
+            BarView::Whole(n) => {
+                let w = measure(&n, (limit - x).max(0.0));
+                x += w + spacing;
+                nodes.push(n);
+            }
+            BarView::Parts(parts) => {
+                for p in parts {
+                    let w = measure(&p.node, INF);
+                    if hiding || x + w > limit {
+                        hiding = true;
+                        hidden.extend(p.rows.into_iter().map(|r| (idx, r.scope(idx))));
+                    } else {
+                        x += w + spacing;
+                        nodes.push(p.node);
+                    }
+                }
+            }
+        }
+    }
+    (nodes, hidden)
+}
+
+fn overflow_badge(count: usize, bar_h: f64, theme: &Theme) -> Node {
+    let pill_h = (bar_h - 8.0).clamp(16.0, 26.0);
+    text(format!("+{count}"))
+        .size(12.0)
+        .weight(Weight::Semibold)
+        .color(theme.foreground)
+        .pad_h(8.0)
+        .height(pill_h)
+        .bg(theme.no_active, Shape::Rounded(pill_h * 0.3))
+        .msg(msg::OVERFLOW, Arg::None)
+}
+
+/// Space between the bar and a popup.
+pub const POPUP_GAP_BELOW_BAR: f64 = 6.0;
+/// Closest a popup gets to the screen's left or right edge.
+pub const POPUP_SCREEN_MARGIN: f64 = 8.0;
+
+/// A popup of `size` centred under the widget at `anchor_x` (above it for a bottom bar),
+/// clamped to the screen. Screen coordinates, origin bottom left.
+pub fn popup_placement(screen: Rect, anchor_x: f64, bar_h: f64, at_bottom: bool, size: Size) -> Rect {
+    let min_x = screen.x + POPUP_SCREEN_MARGIN;
+    let max_x = (screen.x + screen.w - POPUP_SCREEN_MARGIN - size.w).max(min_x);
+    let x = (anchor_x - size.w / 2.0).clamp(min_x, max_x);
+    let y = if at_bottom {
+        screen.y + bar_h + POPUP_GAP_BELOW_BAR
+    } else {
+        screen.y + screen.h - bar_h - POPUP_GAP_BELOW_BAR - size.h
+    };
+    Rect::new(x, y, size.w, size.h)
+}
+
+/// The `+N` popup: one row per hidden item.
+pub fn overflow_popup(rows: &[(usize, Node)]) -> Node {
+    vstack(2.0, rows.iter().map(|(_, r)| r.clone()).collect()).align(Align::Start).pad(10.0).min_w(220.0).fg(Color::WHITE)
 }
 
 fn banner_button(content: Node, color: Color) -> Node {
@@ -95,12 +224,6 @@ fn banner_button(content: Node, color: Color) -> Node {
 
 pub fn banner_view(b: &Banner) -> Node {
     let mut parts = Vec::new();
-    if let Some(v) = &b.update {
-        parts.push(
-            banner_button(text(format!("Update to {v}")).weight(Weight::Semibold), Color::BLUE.opacity(0.8))
-                .msg(msg::BANNER_UPDATE, Arg::None),
-        );
-    }
     if b.whats_new {
         parts.push(banner_button(
             hstack(
@@ -308,19 +431,6 @@ pub fn changelog_popup() -> Node {
     .width(500.0)
 }
 
-/// `1` if `a` is newer than `b`, `-1` if older, `0` if equal. Ignores a `v` prefix.
-pub fn compare_versions(a: &str, b: &str) -> i32 {
-    let parts =
-        |s: &str| -> Vec<u64> { s.trim_start_matches('v').split('.').map(|p| p.trim().parse().unwrap_or(0)).collect() };
-    let (pa, pb) = (parts(a), parts(b));
-    for i in 0..pa.len().max(pb.len()) {
-        let (x, y) = (pa.get(i).copied().unwrap_or(0), pb.get(i).copied().unwrap_or(0));
-        if x != y {
-            return if x > y { 1 } else { -1 };
-        }
-    }
-    0
-}
 
 #[cfg(test)]
 mod tests {
@@ -342,10 +452,11 @@ mod tests {
         let config = Config::default();
         let ids = ["default.spaces", "default.time", "spacer", "default.battery", "default.cpuram"];
         let items: Vec<WidgetItem> = ids.iter().enumerate().map(|(i, id)| item(id, i)).collect();
-        let views: Vec<(usize, &WidgetItem, Node)> =
-            items.iter().enumerate().map(|(i, it)| (i, it, text(&it.id).popup_on_tap())).collect();
+        let views: Vec<(usize, &WidgetItem, BarView)> =
+            items.iter().enumerate().map(|(i, it)| (i, it, BarView::Whole(text(&it.id).popup_on_tap()))).collect();
         let theme = Theme::new(true);
-        let node = compose(&config, &views, &Banner::default(), &theme, 25.0);
+        let screen = BarScreen { width: 2000.0, notch_width: 0.0 };
+        let node = compose(&config, &views, &Banner::default(), &theme, 25.0, screen, &FakeMeasure).node;
         let scene = render(&node, &FakeMeasure, Size::new(2000.0, 55.0), &Default::default(), Color::WHITE);
         assert_eq!(scopes_in_order(&scene), vec![0, 3, 4, 1]);
         let spaces = scene.hits.iter().find(|h| h.scope == Some(0)).unwrap();
@@ -353,6 +464,70 @@ mod tests {
         let gear = scene.hits.iter().find(|h| h.action == Action::App(AppAction::ShowSettings)).unwrap();
         assert!(gear.rect.x + gear.rect.w <= 2000.0 - 25.0 + 0.5);
         assert!(gear.rect.x > 1900.0);
+    }
+
+    fn parts(labels: &[&str]) -> BarView {
+        BarView::Parts(
+            labels
+                .iter()
+                .map(|l| crate::widgets::OverflowPart { node: text(*l).width(100.0), rows: vec![text(*l)] })
+                .collect(),
+        )
+    }
+
+    fn texts(scene: &Scene) -> Vec<String> {
+        scene.draws.iter().filter_map(|d| if let Draw::Text { text, .. } = d { Some(text.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn script_pieces_that_do_not_fit_hide_behind_a_counted_pill() {
+        let config = Config::parse("[widgets]\ndisplayed = []\n[experimental.foreground]\nspacing = 10\nhorizontal-padding = 0").unwrap();
+        let ids = ["default.spaces", "script.a", "spacer", "default.battery"];
+        let items: Vec<WidgetItem> = ids.iter().enumerate().map(|(i, id)| item(id, i)).collect();
+        let views = vec![
+            (0, &items[0], BarView::Whole(text("spaces").width(200.0))),
+            (1, &items[1], parts(&["one", "two", "three", "four"])),
+            (2, &items[2], BarView::Whole(Node::Empty)),
+            (3, &items[3], BarView::Whole(text("battery").width(100.0))),
+        ];
+        let theme = Theme::new(true);
+        let compose_at = |w: f64| {
+            compose(&config, &views, &Banner::default(), &theme, 0.0, BarScreen { width: w, notch_width: 0.0 }, &FakeMeasure)
+        };
+        // Everything fits: 200 + 4 x (100 + 10) on the left, battery and gear on the right.
+        let roomy = compose_at(1200.0);
+        assert!(roomy.hidden.is_empty());
+        // 700 wide: right is battery 100 + banner 0 + gear 20 with spacing, room for the left ~560,
+        // minus the pill's 48 + 10: spaces and two pieces fit.
+        let tight = compose_at(700.0);
+        let shown = texts(&render(&tight.node, &FakeMeasure, Size::new(700.0, 24.0), &Default::default(), Color::WHITE));
+        assert!(shown.contains(&"two".to_string()) && !shown.contains(&"three".to_string()));
+        assert!(shown.contains(&"+2".to_string()));
+        assert_eq!(tight.hidden.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1, 1]);
+    }
+
+    #[test]
+    fn notch_reserves_its_width_on_screens_that_have_one() {
+        let config = Config::default();
+        let items = [item("notch", 0), item("default.spaces", 1)];
+        let views = vec![(0, &items[0], BarView::Whole(Node::Empty)), (1, &items[1], BarView::Whole(text("x").popup_on_tap()))];
+        let theme = Theme::new(true);
+        let screen = BarScreen { width: 1500.0, notch_width: 200.0 };
+        let node = compose(&config, &views, &Banner::default(), &theme, 0.0, screen, &FakeMeasure).node;
+        let scene = render(&node, &FakeMeasure, Size::new(1500.0, 24.0), &Default::default(), Color::WHITE);
+        let x = scene.hits.iter().find(|h| h.scope == Some(1)).unwrap().rect.x;
+        assert_eq!(x, config.foreground.horizontal_padding + 200.0 + config.foreground.spacing);
+    }
+
+    #[test]
+    fn popups_centre_under_their_widget_and_stay_on_screen() {
+        let screen = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let popup = Size::new(200.0, 100.0);
+        let at = |x: f64, bottom: bool| popup_placement(screen, x, 30.0, bottom, popup);
+        assert_eq!(at(700.0, false), Rect::new(600.0, 900.0 - 30.0 - 6.0 - 100.0, 200.0, 100.0));
+        assert_eq!(at(1430.0, false).x + 200.0, 1440.0 - 8.0);
+        assert_eq!(at(10.0, false).x, 8.0);
+        assert_eq!(at(700.0, true).y, 36.0);
     }
 
     #[test]
@@ -373,10 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn version_compare_and_changelog_section() {
-        assert_eq!(compare_versions("v1.10.0", "1.9.9"), 1);
-        assert_eq!(compare_versions("1.2", "1.2.0"), 0);
-        assert_eq!(compare_versions("1.2.0", "1.3"), -1);
+    fn changelog_section_by_version() {
         let log = "# Changelog\n\n## [2.0.0] - 2026\n- Rust\n\n## [1.9.1]\n- old";
         assert_eq!(changelog_section(log, "2.0.0"), "## [2.0.0] - 2026\n- Rust");
         assert_eq!(changelog_section(log, "3.0.0"), "");

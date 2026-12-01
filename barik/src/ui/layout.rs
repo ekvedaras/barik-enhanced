@@ -106,6 +106,7 @@ fn is_flex(node: &Node, axis: Axis) -> bool {
         | Node::Effect { child, .. }
         | Node::Behind { child, .. } => is_flex(child, axis),
         Node::Fraction { child, .. } => is_flex(child, axis),
+        Node::FirstFitting(children) => children.iter().any(|c| is_flex(c, axis)),
         _ => false,
     }
 }
@@ -159,6 +160,7 @@ fn measure_node(node: &Node, p: Size, m: &Sizer) -> Size {
             Size::new(s.w + insets.left + insets.right, s.h + insets.top + insets.bottom)
         }
         Node::Frame { spec, child } => frame_size(spec, child, p, m).0,
+        Node::FirstFitting(children) => fitting(children, p, m).map_or(Size::default(), |c| size_of(c, p, m)),
         Node::Scroll { max_h, child, .. } => {
             let s = size_of(child, Size::new(p.w, INF), m);
             Size::new(s.w, s.h.min(*max_h).min(p.h))
@@ -373,6 +375,11 @@ fn place(node: &Node, r: Rect, cx: &mut Cx) {
             cx.scene.hits.push(Hit { rect, action: action.clone(), scope: cx.scope, secondary: true });
             place(child, r, cx);
         }
+        Node::FirstFitting(children) => {
+            if let Some(c) = fitting(children, Size::new(r.w, r.h), cx.m) {
+                place(c, r, cx);
+            }
+        }
         Node::Behind { background, child } => {
             place(background, r, cx);
             place(child, r, cx);
@@ -408,6 +415,10 @@ fn place(node: &Node, r: Rect, cx: &mut Cx) {
             cx.scope = saved;
         }
     }
+}
+
+fn fitting<'a>(children: &'a [Node], p: Size, m: &Sizer) -> Option<&'a Node> {
+    children.iter().find(|c| size_of(c, Size::new(INF, p.h), m).w <= p.w).or(children.last())
 }
 
 fn with_clip(r: Rect, cx: &mut Cx, f: impl FnOnce(&mut Cx)) {

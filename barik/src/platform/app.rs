@@ -14,7 +14,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy,
+    NSAppearance, NSAppearanceCustomization, NSAutoresizingMaskOptions, NSAlert, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy,
     NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor, NSImage, NSPanel, NSScreen,
     NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDidResignKeyNotification, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
@@ -61,6 +61,8 @@ struct Instance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PopupOwner {
     Widget(usize),
+    /// The `+N` pill of the bar on this screen.
+    Overflow(usize),
     Settings,
     Changelog,
 }
@@ -81,6 +83,9 @@ struct ScreenPanels {
     background_view: Retained<NSView>,
     /// (wallpaper url, blur index, screen size) the background image was rendered for.
     background_key: Option<String>,
+    notch_width: f64,
+    /// Popup rows of what this bar's `+N` pill hides.
+    overflow: Vec<(usize, Node)>,
 }
 
 struct Configurator {
@@ -104,6 +109,7 @@ struct App {
     screens: Vec<ScreenPanels>,
     popup_panel: Retained<PopupPanel>,
     popup_view: Retained<CanvasView>,
+    popup_surface: Retained<NSView>,
     popup: Option<Popup>,
     configurator: Option<Configurator>,
     /// Read when the settings popup opens and after toggling; asking
@@ -216,6 +222,34 @@ fn make_panel(mtm: MainThreadMarker, frame: NSRect, level: isize) -> Retained<NS
     panel
 }
 
+/// The popup's background: Liquid Glass where AppKit has it (macOS 26), a dark material before.
+fn popup_surface(mtm: MainThreadMarker, content: &CanvasView, frame: NSRect) -> Retained<NSView> {
+    const RADIUS: f64 = 22.0;
+    content.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    if objc2::runtime::AnyClass::get(c"NSGlassEffectView").is_some() {
+        let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
+        glass.setFrame(frame);
+        glass.setCornerRadius(RADIUS);
+        glass.setContentView(Some(content));
+        return Retained::into_super(glass);
+    }
+    let material = objc2_app_kit::NSVisualEffectView::new(mtm);
+    material.setFrame(frame);
+    material.setMaterial(objc2_app_kit::NSVisualEffectMaterial::HUDWindow);
+    material.setState(objc2_app_kit::NSVisualEffectState::Active);
+    material.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
+    material.setWantsLayer(true);
+    if let Some(layer) = material.layer() {
+        layer.setCornerRadius(RADIUS);
+        layer.setMasksToBounds(true);
+        layer.setBorderWidth(1.0);
+        layer.setBorderColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.12).CGColor()));
+    }
+    content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
+    material.addSubview(content);
+    Retained::into_super(material)
+}
+
 fn configure_overlay(w: &NSWindow, level: isize) {
     w.setLevel(level);
     w.setOpaque(false);
@@ -226,9 +260,11 @@ fn configure_overlay(w: &NSWindow, level: isize) {
     w.setHidesOnDeactivate(false);
     unsafe { w.setReleasedWhenClosed(false) };
     w.setCollectionBehavior(
+        // Transient keeps the panels out of Mission Control; Stationary would pin them into it.
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::Stationary,
+            | NSWindowCollectionBehavior::Transient
+            | NSWindowCollectionBehavior::IgnoresCycle,
     );
 }
 
@@ -255,17 +291,13 @@ impl App {
         configure_overlay(&popup_panel, level(CGWindowLevelKey::FloatingWindowLevelKey));
         popup_panel.setHasShadow(true);
         let popup_view = CanvasView::new(mtm, Kind::Popup, frame);
-        popup_view.setWantsLayer(true);
-        if let Some(layer) = popup_view.layer() {
-            layer.setCornerRadius(40.0);
-            layer.setMasksToBounds(true);
-            layer.setBackgroundColor(Some(&NSColor::blackColor().CGColor()));
-        }
-        popup_panel.setContentView(Some(&popup_view));
+        let popup_surface = popup_surface(mtm, &popup_view, frame);
+        // Popup content is drawn white on the dark surface, whatever the system appearance.
+        popup_panel.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+        popup_panel.setContentView(Some(&popup_surface));
 
-        let banner = Shared::new(Banner { whats_new: take_whats_new(), update: None });
+        let banner = Shared::new(Banner { whats_new: take_whats_new() });
         let watch = watch_config(config_path.clone());
-        let updates = check_updates(banner.clone());
 
         App {
             mtm,
@@ -279,11 +311,12 @@ impl App {
             screens: Vec::new(),
             popup_panel,
             popup_view,
+            popup_surface,
             popup: None,
             configurator: None,
             launch_at_login: false,
             banner,
-            _pollers: vec![watch, updates],
+            _pollers: vec![watch],
             _observers: Vec::new(),
         }
     }
@@ -410,10 +443,19 @@ impl App {
                 background.setIgnoresMouseEvents(true);
                 let background_view = layer_backed_view(self.mtm, NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
                 background.setContentView(Some(&background_view));
-                self.screens.push(ScreenPanels { bar, bar_view, background, background_view, background_key: None });
+                self.screens.push(ScreenPanels {
+                    bar,
+                    bar_view,
+                    background,
+                    background_view,
+                    background_key: None,
+                    notch_width: 0.0,
+                    overflow: Vec::new(),
+                });
             }
             let config = self.config.clone();
             let s = &mut self.screens[i];
+            s.notch_width = notch_width(screen);
             // Re-apply frame and level every time: sleep/wake and crashes of
             // other apps can leave panels in a corrupted state.
             s.bar.setFrame_display(bar_frame, true);
@@ -429,21 +471,29 @@ impl App {
     fn redraw(&mut self) {
         let theme = self.theme();
         let cx = Ctx { theme: &theme, config: &self.config };
-        let views: Vec<(usize, &WidgetItem, Node)> = self
+        let views: Vec<(usize, &WidgetItem, bar::BarView)> = self
             .instances
             .iter()
             .enumerate()
             .map(|(i, inst)| {
-                let view = inst.widget.as_ref().and_then(|w| guarded("view", &inst.item.id, || w.view(&cx)));
-                (i, &inst.item, view.unwrap_or(Node::Empty))
+                let view = inst.widget.as_ref().and_then(|w| {
+                    guarded("view", &inst.item.id, || match w.overflow_parts(&cx) {
+                        Some(parts) => bar::BarView::Parts(parts),
+                        None => bar::BarView::Whole(w.view(&cx)),
+                    })
+                });
+                (i, &inst.item, view.unwrap_or(bar::BarView::Whole(Node::Empty)))
             })
             .collect();
         let banner = self.banner.lock().clone();
         let narrowest = NSScreen::screens(self.mtm).iter().map(|s| s.frame().size.width).fold(f64::INFINITY, f64::min);
         let reservation = self.config.trailing_reservation(narrowest);
-        let node = bar::compose(&self.config, &views, &banner, &theme, reservation);
-        for s in &self.screens {
+        for s in &mut self.screens {
             let size = s.bar_view.frame().size;
+            let screen = bar::BarScreen { width: size.width, notch_width: s.notch_width };
+            let composed = bar::compose(&self.config, &views, &banner, &theme, reservation, screen, &AppKitMeasure);
+            s.overflow = composed.hidden;
+            let node = composed.node;
             let scene = render(
                 &node,
                 &AppKitMeasure,
@@ -483,6 +533,10 @@ impl App {
             }
             PopupOwner::Settings => Some(bar::settings_popup(self.config.background.displayed, self.launch_at_login)),
             PopupOwner::Changelog => Some(bar::changelog_popup()),
+            PopupOwner::Overflow(screen) => {
+                let rows = &self.screens.get(screen)?.overflow;
+                (!rows.is_empty()).then(|| bar::overflow_popup(rows))
+            }
         }
     }
 
@@ -504,6 +558,7 @@ impl App {
         let frame = self.popup_frame(screen, p.anchor, scene.size);
         if self.popup_panel.frame() != frame {
             self.popup_panel.setFrame_display(frame, true);
+            self.popup_surface.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
             self.popup_view.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
         }
         self.popup_view.set_scene(scene);
@@ -522,20 +577,14 @@ impl App {
             .unwrap_or(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)))
     }
 
-    /// Popup frame below (or above, for a bottom bar) the anchor, kept 20pt
-    /// inside the screen.
+    /// Popup frame centred under (or above, for a bottom bar) the anchor, kept inside the screen.
     fn popup_frame(&self, screen: NSRect, anchor: Rect, size: Size) -> NSRect {
         let bar_h = self.config.foreground.resolved_height();
         let max_h = screen.size.height - bar_h - 40.0;
-        let (w, h) = (size.w.ceil(), size.h.ceil().min(max_h));
-        let min_x = screen.origin.x + 20.0;
-        let max_x = screen.origin.x + screen.size.width - 20.0 - w;
-        let x = (anchor.mid_x() - w / 2.0).clamp(min_x, max_x.max(min_x));
-        let y = match self.config.position {
-            Position::Top => screen.origin.y + screen.size.height - bar_h - 5.0 - h,
-            Position::Bottom => screen.origin.y + bar_h + 5.0,
-        };
-        NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+        let size = Size::new(size.w.ceil(), size.h.ceil().min(max_h));
+        let screen = Rect::new(screen.origin.x, screen.origin.y, screen.size.width, screen.size.height);
+        let r = bar::popup_placement(screen, anchor.mid_x(), bar_h, self.config.position == Position::Bottom, size);
+        NSRect::new(NSPoint::new(r.x, r.y), NSSize::new(r.w, r.h))
     }
 
     fn toggle_popup(&mut self, owner: PopupOwner, anchor: Rect, part: Arg) {
@@ -553,7 +602,7 @@ impl App {
                 guarded("popup_visibility", &inst.item.id, || w.popup_visibility(true));
             }
             PopupOwner::Settings => self.launch_at_login = launch_at_login_enabled(),
-            PopupOwner::Changelog => {}
+            PopupOwner::Changelog | PopupOwner::Overflow(_) => {}
         }
         self.popup = Some(Popup { owner, part, anchor, scroll: ScrollOffsets::new() });
         let theme = self.theme();
@@ -663,8 +712,10 @@ impl App {
         match name {
             msg::BANNER_CHANGELOG => self.toggle_popup(PopupOwner::Changelog, anchor, Arg::None),
             msg::BANNER_DISMISS => self.banner.update(|b| b.whats_new = false),
-            msg::BANNER_UPDATE => {
-                crate::sys::open_url("https://github.com/MateoCerquetella/barik-enhanced/releases/latest")
+            msg::OVERFLOW => {
+                if let Kind::Bar(screen) = kind {
+                    self.toggle_popup(PopupOwner::Overflow(screen), anchor, Arg::None);
+                }
             }
             _ if kind == Kind::Configurator => {
                 let mut items: Vec<(String, Table)> =
@@ -733,6 +784,10 @@ pub fn redraw() {
             app.redraw();
         });
     }
+}
+
+pub fn close_popup() {
+    with_app(App::close_popup);
 }
 
 /// Redraws the current scenes for animations, without laying anything out again.
@@ -915,27 +970,6 @@ fn take_whats_new() -> bool {
     bar::has_changelog_entry()
 }
 
-/// Checks GitHub for a newer release every 4 hours.
-fn check_updates(banner: Shared<Banner>) -> Poller {
-    Poller::spawn(
-        "updates",
-        || Duration::from_secs(4 * 3600),
-        move || {
-            let resp = crate::http::agent()
-                .get("https://api.github.com/repos/MateoCerquetella/barik-enhanced/releases/latest")
-                .call();
-            let tag = resp
-                .ok()
-                .and_then(|r| r.into_json::<serde_json::Value>().ok())
-                .and_then(|j| j["tag_name"].as_str().map(str::to_owned));
-            if let Some(tag) = tag {
-                let newer = bar::compare_versions(&tag, bar::VERSION) > 0;
-                banner.update(|b| b.update = newer.then_some(tag));
-            }
-        },
-    )
-}
-
 /// Reloads the config when the file changes. Polls mtime and size once a
 /// second, which also survives editors that save by atomic rename.
 fn watch_config(path: PathBuf) -> Poller {
@@ -1040,6 +1074,15 @@ fn observe_system(popup_panel: &PopupPanel) -> Vec<Retained<ProtocolObject<dyn N
 }
 
 const ZEN_DEFAULTS_KEY: &str = "zenMode";
+
+/// Width of the camera notch, 0 on screens without one.
+fn notch_width(screen: &NSScreen) -> f64 {
+    let (left, right) = (screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
+    if left.size.width <= 0.0 || right.size.width <= 0.0 {
+        return 0.0;
+    }
+    (screen.frame().size.width - left.size.width - right.size.width).max(0.0)
+}
 
 fn shown_config(file_config: &Config, zen: bool) -> Config {
     if zen {

@@ -145,6 +145,29 @@ impl Widget for ScriptWidget {
         bar_item_padded(hstack(BarStyle::PILL_SPACING, runs), cx, 5.0)
     }
 
+    fn overflow_parts(&self, cx: &Ctx) -> Option<Vec<super::OverflowPart>> {
+        let items = self.items.lock();
+        if self.space.is_some() {
+            return Some(Vec::new());
+        }
+        let style = BarStyle::new(cx);
+        Some(
+            model::runs(&items)
+                .into_iter()
+                .map(|run| {
+                    let last = run.len() - 1;
+                    let node = hstack(
+                        1.0,
+                        run.iter().enumerate().map(|(i, item)| item_view(item, i > 0, i < last, &style)).collect(),
+                    );
+                    // A bare mark (a group's leading icon) hides without a row.
+                    let rows = run.iter().filter(|i| i.label.is_some()).map(overflow_row).collect();
+                    super::OverflowPart { node, rows }
+                })
+                .collect(),
+        )
+    }
+
     fn popup(&self, _cx: &Ctx) -> Option<Node> {
         let item = self.item(self.popup_item.as_deref()?)?;
         Some(popup_view(&item))
@@ -301,6 +324,16 @@ fn popup_view(item: &Item) -> Node {
     let rows = item.popup.iter().enumerate().map(|(i, row)| popup_row(&item.id, i, row)).collect();
     sections.push(vstack(2.0, rows).align(Align::Start));
     vstack(8.0, sections).align(Align::Start).pad(10.0).min_w(220.0).fg(Color::WHITE)
+}
+
+/// The item as a row of the bar's `+N` popup; a click runs the item's `click`.
+fn overflow_row(item: &Item) -> Node {
+    let row = PopupRow { icon: item.icon.clone(), label: item.label.clone(), color: item.color, click: None };
+    let n = popup_row(&item.id, 0, &row);
+    match item.click {
+        Some(_) => n.msg("click", Arg::Str(item.id.clone())),
+        None => n,
+    }
 }
 
 fn popup_row(item_id: &str, index: usize, row: &PopupRow) -> Node {

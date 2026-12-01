@@ -33,6 +33,15 @@ fn go(node: &Node, w: f64, h: f64) -> Scene {
 }
 
 #[test]
+fn first_fitting_picks_the_first_child_that_fits_else_the_last() {
+    let n = || Node::FirstFitting(vec![text("long title"), text("short"), text("x")]);
+    assert_eq!(go(&n(), 100.0, 20.0).size.w, 70.0);
+    assert_eq!(go(&n(), 50.0, 20.0).size.w, 35.0);
+    // None fits: the last, truncated to the proposal.
+    assert_eq!(go(&n(), 5.0, 20.0).size.w, 5.0);
+}
+
+#[test]
 fn hstack_spacer_pushes_to_edges() {
     let n = hstack(10.0, vec![text("ab"), spacer(), text("cde")]);
     let s = go(&n, 200.0, 20.0);

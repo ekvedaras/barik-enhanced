@@ -52,9 +52,22 @@ impl Ctx<'_> {
     }
 }
 
+/// A piece of a widget the bar may hide behind its `+N` pill when the left section is full.
+pub struct OverflowPart {
+    pub node: Node,
+    /// Popup rows standing for the part while hidden; the `+N` pill counts them.
+    pub rows: Vec<Node>,
+}
+
 pub trait Widget {
     /// Content shown in the bar.
     fn view(&self, cx: &Ctx) -> Node;
+
+    /// `Some` for widgets whose pieces may hide behind the `+N` pill (script widgets);
+    /// `None` keeps the widget whole, as `view` draws it.
+    fn overflow_parts(&self, _cx: &Ctx) -> Option<Vec<OverflowPart>> {
+        None
+    }
 
     /// Popup content, opened by an [`Action::TogglePopup`] tap in `view`.
     /// The framework adds the black rounded popup chrome around it.
@@ -107,7 +120,7 @@ pub fn create(id: &str, cfg: &Table, root: &Config) -> Option<Box<dyn Widget>> {
         "default.codex-usage" => codex_usage::create(cfg, root),
         "default.opencode-usage" => opencode_usage::create(cfg, root),
         "default.countdown" => countdown::create(cfg, root),
-        "spacer" | "divider" | "system-banner" => return None,
+        "spacer" | "divider" | "system-banner" | "notch" => return None,
         other if other.starts_with(script::ID_PREFIX) => script::create(&other[script::ID_PREFIX.len()..], cfg),
         other => Box::new(Unknown(other.to_owned())),
     })

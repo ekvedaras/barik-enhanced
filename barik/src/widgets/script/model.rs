@@ -152,6 +152,7 @@ pub struct Item {
     pub popup: Vec<PopupRow>,
 }
 
+#[cfg(test)]
 impl Item {
     pub fn plain(id: &str) -> Item {
         Item {

@@ -378,8 +378,13 @@ pub fn create(cfg: &Table, root: &Config) -> Box<dyn Widget> {
 impl Widget for SpacesWidget {
     fn view(&self, cx: &Ctx) -> Node {
         let spaces = arrange(&self.state.lock(), &self.settings);
-        let items = spaces.iter().map(|s| space_view(s, &self.settings, cx)).collect();
-        let content = hstack(if cx.bar_height() < 30.0 { 0.0 } else { script::BarStyle::PILL_SPACING }, items);
+        let pills = |settings: &Settings| {
+            let items = spaces.iter().map(|s| space_view(s, settings, cx)).collect();
+            hstack(if cx.bar_height() < 30.0 { 0.0 } else { script::BarStyle::PILL_SPACING }, items)
+        };
+        // Short of room (the bar's left section is full), pills drop their window titles before anything overlaps.
+        let untitled = Settings { show_title: false, ..self.settings.clone() };
+        let content = Node::FirstFitting(vec![pills(&self.settings), pills(&untitled)]);
         bar_item_padded(content, cx, 5.0).fg(cx.theme.foreground)
     }
 

@@ -78,6 +78,9 @@ define_class!(
                 if let Action::Slide(name) = h.action {
                     self.slide(h, name, x);
                 }
+            } else if let Kind::Bar(_) = self.ivars().kind.get() {
+                // A click on the bar outside any widget closes an open popup.
+                super::app::close_popup();
             }
             *self.ivars().pressed.borrow_mut() = hit;
         }
@@ -114,6 +117,20 @@ define_class!(
                 super::app::dispatch(self.ivars().kind.get(), h.scope, h.action, anchor);
             } else if let Kind::Bar(_) = self.ivars().kind.get() {
                 super::menu::show_context_menu(event, self);
+            }
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            self.ivars().kind.get() == Kind::Popup
+        }
+
+        /// Escape closes the popup.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            const ESCAPE: u16 = 53;
+            if event.keyCode() == ESCAPE {
+                super::app::close_popup();
             }
         }
 

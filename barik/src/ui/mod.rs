@@ -334,6 +334,9 @@ pub enum Node {
         effect: Effect,
         child: Box<Node>,
     },
+    /// SwiftUI `ViewThatFits(in: .horizontal)`: the first child whose ideal width fits the
+    /// proposal, else the last.
+    FirstFitting(Vec<Node>),
     /// `background` drawn in the child's frame, behind it; sized by the child alone.
     Behind {
         background: Box<Node>,
