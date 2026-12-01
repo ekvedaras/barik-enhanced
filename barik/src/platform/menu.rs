@@ -26,6 +26,11 @@ define_class!(
             super::app::app_action(AppAction::EditConfig, None);
         }
 
+        #[unsafe(method(toggleZen:))]
+        fn toggle_zen(&self, _sender: Option<&AnyObject>) {
+            super::app::app_action(AppAction::ToggleZen, None);
+        }
+
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: Option<&AnyObject>) {
             super::app::app_action(AppAction::Quit, None);
@@ -57,6 +62,13 @@ pub fn show_context_menu(event: &NSEvent, view: &NSView) {
         unsafe { item.setTarget(Some(&target)) };
         menu.addItem(&item);
     };
+    add("Zen Mode", sel!(toggleZen:));
+    if super::app::zen_on() {
+        if let Some(item) = menu.itemArray().lastObject() {
+            item.setState(objc2_app_kit::NSControlStateValueOn);
+        }
+    }
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
     add("Configure Widgets...", sel!(configure:));
     add("Edit Config...", sel!(editConfig:));
     menu.addItem(&NSMenuItem::separatorItem(mtm));

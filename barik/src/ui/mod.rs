@@ -152,6 +152,7 @@ pub enum AppAction {
     About,
     ToggleLaunchAtLogin,
     ToggleBackgroundBlur,
+    ToggleZen,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -267,6 +267,7 @@ impl Widget for TimeWidget {
         let event = next.map(|e| event_view(&e, logic::urgency(e.start, e.all_day, clock.now), cx));
         bar_item(bar_content(&clock.text, event, self.settings.events_inline, cx.theme.foreground_outside), cx)
             .popup_on_tap()
+            .on_secondary_tap(Action::App(AppAction::ToggleZen))
     }
 
     fn popup(&self, _cx: &Ctx) -> Option<Node> {

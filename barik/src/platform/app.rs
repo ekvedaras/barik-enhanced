@@ -91,6 +91,9 @@ struct Configurator {
 
 struct App {
     mtm: MainThreadMarker,
+    /// The config file as written; `config` is what the bar shows (zen applied).
+    file_config: Config,
+    zen: bool,
     config: Config,
     /// Root settings (everything but the widget list) the current instances
     /// were built with; widgets may read them at creation, e.g. tool paths.
@@ -236,7 +239,9 @@ fn layer_backed_view(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSView> {
 }
 
 impl App {
-    fn new(mtm: MainThreadMarker, config: Config, config_path: PathBuf) -> App {
+    fn new(mtm: MainThreadMarker, file_config: Config, config_path: PathBuf) -> App {
+        let zen = crate::sys::defaults_get(ZEN_DEFAULTS_KEY).as_deref() == Some("1");
+        let config = shown_config(&file_config, zen);
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(10.0, 10.0));
         let popup_panel: Retained<PopupPanel> = unsafe {
             msg_send![
@@ -264,6 +269,8 @@ impl App {
 
         App {
             mtm,
+            file_config,
+            zen,
             config,
             built_with: None,
             config_path,
@@ -590,8 +597,10 @@ impl App {
         let parsed =
             std::fs::read_to_string(&self.config_path).map_err(|e| e.to_string()).and_then(|s| Config::parse(&s));
         match parsed {
-            Ok(cfg) => {
+            Ok(file_config) => {
                 self.last_config_error = None;
+                let cfg = shown_config(&file_config, self.zen);
+                self.file_config = file_config;
                 if cfg != self.config {
                     self.config = cfg;
                     self.sync_instances();
@@ -607,6 +616,18 @@ impl App {
                 }
             }
         }
+    }
+
+    fn set_zen(&mut self, on: bool) {
+        if on == self.zen {
+            return;
+        }
+        eprintln!("barik: zen {}", if on { "on" } else { "off" });
+        self.zen = on;
+        crate::sys::defaults_set(ZEN_DEFAULTS_KEY, if on { "1" } else { "0" });
+        self.config = shown_config(&self.file_config, on);
+        self.sync_instances();
+        self.redraw();
     }
 
     fn open_configurator(&mut self) {
@@ -685,6 +706,7 @@ impl App {
                 toggle_launch_at_login();
                 self.launch_at_login = launch_at_login_enabled();
             }
+            AppAction::ToggleZen => self.set_zen(!self.zen),
             AppAction::ToggleBackgroundBlur => {
                 let enable = !self.config.background.displayed;
                 let mut edits =
@@ -985,6 +1007,22 @@ fn observe_system(popup_panel: &PopupPanel) -> Vec<Retained<ProtocolObject<dyn N
         eprintln!("barik: reload requested");
         with_app(App::reload);
     });
+    let on_zen = RcBlock::new(|n: NonNull<NSNotification>| {
+        let state = super::push::object_string(unsafe { n.as_ref() });
+        with_app(move |app| match state.as_deref().and_then(crate::cli::ZenState::parse) {
+            Some(crate::cli::ZenState::On) => app.set_zen(true),
+            Some(crate::cli::ZenState::Off) => app.set_zen(false),
+            None => app.set_zen(!app.zen),
+        });
+    });
+    tokens.push(unsafe {
+        distributed.addObserverForName_object_queue_usingBlock(
+            Some(&NSString::from_str(crate::cli::ZEN)),
+            None,
+            Some(&main_queue),
+            &on_zen,
+        )
+    });
     let on_trigger = RcBlock::new(|n: NonNull<NSNotification>| {
         if let Some(event) = super::push::object_string(unsafe { n.as_ref() }) {
             crate::events::publish(&event);
@@ -999,6 +1037,20 @@ fn observe_system(popup_panel: &PopupPanel) -> Vec<Retained<ProtocolObject<dyn N
         )
     });
     tokens
+}
+
+const ZEN_DEFAULTS_KEY: &str = "zenMode";
+
+fn shown_config(file_config: &Config, zen: bool) -> Config {
+    if zen {
+        file_config.in_zen()
+    } else {
+        file_config.clone()
+    }
+}
+
+pub fn zen_on() -> bool {
+    APP.with(|a| a.try_borrow().ok().and_then(|g| g.as_ref().map(|app| app.zen))).unwrap_or(false)
 }
 
 static WAKE_GENERATION: AtomicU64 = AtomicU64::new(0);

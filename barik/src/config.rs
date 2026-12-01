@@ -131,6 +131,22 @@ pub struct Config {
     pub displayed: Vec<WidgetItem>,
     /// The `[widgets]` table without `displayed`.
     pub widgets: Table,
+    pub zen: Zen,
+}
+
+/// `[zen]`: what zen mode takes off the bar.
+///
+/// ```toml
+/// [zen]
+/// hide = ["default.cpuram", "script.github-prs"]   # widget ids
+///
+/// [zen.widgets.default.time]                        # merged over [widgets.default.time]
+/// format = "HH:mm"
+/// ```
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Zen {
+    pub hide: Vec<String>,
+    pub widgets: Table,
 }
 
 impl Default for Config {
@@ -213,7 +229,23 @@ impl Config {
             monitors,
             displayed,
             widgets,
+            zen: Zen {
+                hide: get_str_list(&sub_table(&root, "zen")?, "hide"),
+                widgets: sub_table(&sub_table(&root, "zen")?, "widgets")?,
+            },
         })
+    }
+
+    /// This config as zen mode shows it: `zen.hide` widgets gone and `[zen.widgets.<id>]`
+    /// tables merged over their widgets' config.
+    pub fn in_zen(&self) -> Config {
+        let mut widgets = self.widgets.clone();
+        deep_merge(&mut widgets, &self.zen.widgets);
+        Config {
+            displayed: self.displayed.iter().filter(|i| !self.zen.hide.contains(&i.id)).cloned().collect(),
+            widgets,
+            ..self.clone()
+        }
     }
 
     /// `[widgets.default.spaces]` style table for a dotted widget id.
@@ -264,6 +296,18 @@ fn parse_item(v: &Value, position: usize) -> Result<WidgetItem, String> {
         _ => return Err("Uncorrect inline-table in [widgets.displayed]".into()),
     };
     Ok(WidgetItem { instance_id: format!("{id}-{position}"), id, inline })
+}
+
+/// Tables merge key by key, so `calendar.show-events` keeps `calendar.format`.
+fn deep_merge(base: &mut Table, overrides: &Table) {
+    for (key, value) in overrides {
+        match (base.get_mut(key), value) {
+            (Some(Value::Table(b)), Value::Table(o)) => deep_merge(b, o),
+            _ => {
+                base.insert(key.clone(), value.clone());
+            }
+        }
+    }
 }
 
 fn sub_table(t: &Table, key: &str) -> Result<Table, String> {
@@ -526,6 +570,40 @@ pub fn replace_displayed(content: &str, items: &[(String, Table)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zen_hides_listed_widgets_and_merges_overrides_deeply() {
+        let c = Config::parse(
+            r#"
+[widgets]
+displayed = ["default.time", "default.cpuram"]
+
+[widgets.default.time]
+format = "E d MMM, HH:mm"
+calendar.format = "HH:mm"
+calendar.show-events = true
+
+[widgets.default.cpuram]
+show-icon = true
+
+[zen]
+hide = ["default.cpuram"]
+
+[zen.widgets.default.time]
+format = "HH:mm"
+calendar.show-events = false
+"#,
+        )
+        .unwrap();
+        let zen = c.in_zen();
+        assert_eq!(zen.displayed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["default.time"]);
+        let time = zen.widget_config(&zen.displayed[0]);
+        assert_eq!(get_str(&time, "format"), Some("HH:mm"));
+        assert_eq!(get_bool(&time, "calendar.show-events"), Some(false));
+        assert_eq!(get_str(&time, "calendar.format"), Some("HH:mm"));
+        assert_eq!(get_bool(&zen.global_widget_config("default.cpuram"), "show-icon"), Some(true));
+        assert_eq!(c.displayed.len(), 2);
+    }
 
     #[test]
     fn default_config_parses() {
