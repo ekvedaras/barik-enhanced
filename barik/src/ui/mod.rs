@@ -219,6 +219,8 @@ pub struct TextNode {
     /// 1 truncates on one line; 0 wraps without limit; n wraps to n lines.
     pub lines: u16,
     pub max_w: Option<f64>,
+    /// Narrowest a one-line text truncates to; a text shorter than this keeps its own width.
+    pub min_w: f64,
     pub align: Align,
 }
 
@@ -380,6 +382,7 @@ pub fn text(s: impl Into<String>) -> Node {
         color: None,
         lines: 1,
         max_w: None,
+        min_w: 0.0,
         align: Align::Start,
     }))
 }
@@ -513,6 +516,14 @@ impl Node {
     pub fn lines(mut self, n: u16) -> Node {
         if let Node::Text(t) = &mut self {
             t.lines = n;
+        }
+        self
+    }
+
+    /// Truncates no narrower than `w`; `INF` never truncates.
+    pub fn min_text_w(mut self, w: f64) -> Node {
+        if let Node::Text(t) = &mut self {
+            t.min_w = w;
         }
         self
     }

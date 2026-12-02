@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Bug Fixes
-- **Notch and fitting**: nothing is drawn under the camera notch any more when the config has a `notch` item. The left section ends at the notch and its `+N` pill stays left of it; right items that do not fit right of the notch move left of it. Widgets after hidden script items keep their room, so spaces keep their window titles and the right section no longer slides off the screen's edge.
+- **Notch and fitting**: nothing is drawn under the camera notch any more when the config has a `notch` item. The left section ends at the notch and its `+N` pill stays left of it; right items that do not fit right of the notch first shorten the clock's inline event (down to 80 pt), and only then move left of it. Widgets after hidden script items keep their room, so spaces keep their window titles and the right section no longer slides off the screen's edge.
 
 ### Documentation
 - Refreshed the configurator screenshot, removed the old popup images, and trimmed the README to the install, configuration, performance, and development essentials. Documented the Reload widget and the Blur Background menu item.

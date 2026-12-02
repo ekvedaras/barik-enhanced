@@ -322,9 +322,11 @@ impl TimeWidget {
 }
 
 const JOIN: &str = "join";
+/// The bar shortens the inline event down to this to make room, see `bar::compose`.
+const EVENT_MIN_W: f64 = 80.0;
 
 fn bar_content(time: &str, event: Option<Node>, inline: bool, fg: Color) -> Node {
-    let time = text(time).size(13.0).mono_digits();
+    let time = text(time).size(13.0).mono_digits().min_text_w(INF);
     match (event, inline) {
         (Some(e), true) => hstack(8.0, vec![e, time]),
         (Some(e), false) => vstack(0.0, vec![time, e]).align(Align::End),
@@ -346,7 +348,7 @@ fn event_view(e: &NextEvent, urgency: logic::Urgency, cx: &Ctx) -> Node {
     if let Some(link) = &e.link {
         cells.push(symbol(link.service.symbol()).size(10.0).color(fg));
     }
-    cells.push(text(e.text.clone()).size(13.0).mono_digits().color(fg));
+    cells.push(text(e.text.clone()).size(13.0).mono_digits().min_text_w(EVENT_MIN_W).color(fg));
     let mut n = hstack(4.0, cells);
     if urgency == Urgency::Started {
         n = n.pad_edges(2.0, 6.0, 2.0, 6.0).bg(cx.theme.accent, Shape::Capsule);

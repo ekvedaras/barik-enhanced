@@ -136,6 +136,7 @@ pub fn compose(
     }
 
     let mut pinned = right;
+    let time_at = pinned.len()..pinned.len() + time.len();
     pinned.extend(time);
     if !banner_shown {
         pinned.push(banner_view(banner));
@@ -152,7 +153,15 @@ pub fn compose(
     let hp = config.foreground.horizontal_padding;
     let notch = screen.notch.filter(|_| notch_marked);
     let widths: Vec<f64> = pinned.iter().map(|n| measure(n, INF)).collect();
-    let (right_node, right_start) = right_section(pinned, &widths, screen.width - reservation, notch, spacing);
+    // Only the clock gives up width: its inline event shortens.
+    let narrowest: Vec<f64> = pinned
+        .iter()
+        .zip(&widths)
+        .enumerate()
+        .map(|(i, (n, w))| if time_at.contains(&i) { measure(n, 0.0).min(*w) } else { *w })
+        .collect();
+    let (right_node, right_start) =
+        right_section(pinned, &widths, &narrowest, screen.width - reservation, notch, spacing);
     let room = right_start - spacing - hp;
 
     let mut segments = vec![LeftSegment { items: left, start: 0.0, end: room }];
@@ -209,16 +218,41 @@ pub fn compose(
     Composed { node, hidden }
 }
 
-/// The pinned right section, ending at `end`, and its left edge. With a notch, the items that do
-/// not fit between the notch and `end` move left of the notch, in order.
-fn right_section(pinned: Vec<Node>, widths: &[f64], end: f64, notch: Option<Notch>, spacing: f64) -> (Node, f64) {
+/// The pinned right section, ending at `end`, and its left edge. With a notch, when the items
+/// do not fit between the notch and `end`, they first shrink towards `narrowest`; the items that
+/// still do not fit move left of the notch, in order.
+fn right_section(
+    pinned: Vec<Node>,
+    ideal: &[f64],
+    narrowest: &[f64],
+    end: f64,
+    notch: Option<Notch>,
+    spacing: f64,
+) -> (Node, f64) {
     let span = |ws: &[f64]| if ws.is_empty() { 0.0 } else { ws.iter().sum::<f64>() + spacing * (ws.len() - 1) as f64 };
-    let all = span(widths);
-    let Some(notch) = notch.filter(|n| end - all < n.end + spacing) else {
-        return (hstack(spacing, pinned), end - all);
+    let Some(notch) = notch.filter(|n| end - span(ideal) < n.end + spacing) else {
+        return (hstack(spacing, pinned), end - span(ideal));
     };
+    let mut excess = span(ideal) - (end - notch.end - spacing);
+    let widths: Vec<f64> = ideal
+        .iter()
+        .zip(narrowest)
+        .map(|(w, min)| {
+            let cut = (w - min).min(excess).max(0.0);
+            excess -= cut;
+            w - cut
+        })
+        .collect();
+    let pinned: Vec<Node> = pinned
+        .into_iter()
+        .zip(ideal.iter().zip(&widths))
+        .map(|(n, (i, w))| if w < i { n.width(*w) } else { n })
+        .collect();
     let first_right =
         (0..=widths.len()).find(|&i| end - span(&widths[i..]) >= notch.end + spacing).unwrap_or(widths.len());
+    if first_right == 0 {
+        return (hstack(spacing, pinned), end - span(&widths));
+    }
     let right_start = end - span(&widths[first_right..]);
     let left_end = notch.start - spacing;
     let mut right = pinned;
@@ -699,6 +733,19 @@ mod tests {
         assert!(span_of(&scene, 4).0 >= 860.0);
         let gear = scene.hits.iter().find(|h| h.action == Action::App(AppAction::ShowSettings)).unwrap();
         assert!(gear.rect.x + gear.rect.w <= 1500.0 + 0.5);
+    }
+
+    #[test]
+    fn right_items_shrink_towards_their_narrowest_before_any_moves_left_of_the_notch() {
+        let notch = Some(Notch { start: 650.0, end: 850.0 });
+        let start_with = |narrowest: &[f64]| {
+            let pinned: Vec<Node> = (0..3).map(|i| text(i.to_string())).collect();
+            right_section(pinned, &[200.0, 350.0, 100.0], narrowest, 1500.0, notch, 10.0).1
+        };
+        // 670 wide, 640 right of the notch: the 350 shrinks to 320 and nothing moves.
+        assert_eq!(start_with(&[200.0, 100.0, 100.0]), 860.0);
+        // It shrinks no narrower than 330, so the 200 moves left of the notch.
+        assert_eq!(start_with(&[200.0, 330.0, 100.0]), 640.0 - 200.0);
     }
 
     #[test]

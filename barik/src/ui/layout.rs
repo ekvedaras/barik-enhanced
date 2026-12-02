@@ -131,7 +131,7 @@ fn measure_node(node: &Node, p: Size, m: &Sizer) -> Size {
         Node::Empty => Size::default(),
         Node::Spacer(min) => Size::new(*min, *min),
         Node::Text(t) => {
-            let limit = p.w.min(t.max_w.unwrap_or(INF));
+            let limit = p.w.max(t.min_w).min(t.max_w.unwrap_or(INF));
             let wrap = (t.lines != 1 && limit.is_finite()).then_some(limit);
             let nat = m.text(&t.text, &t.font, wrap);
             let mut h = nat.h;
