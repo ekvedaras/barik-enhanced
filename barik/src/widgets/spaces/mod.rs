@@ -10,13 +10,13 @@ mod omniwm;
 mod runner;
 mod yabai;
 
+use super::script::{self, ScriptItem, ScriptItemColor};
 use super::*;
 use crate::config::{get_bool, get_i64, get_str_list};
+use crate::events::{self, Subscription};
 use crate::perf::{self, Source};
 use crate::poll::Poller;
 use runner::{Breaker, Cli};
-use super::script::{self, ScriptItem, ScriptItemColor};
-use crate::events::{self, Subscription};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
@@ -270,11 +270,9 @@ fn window_view(space: &Space, window: &Window, settings: &Settings, cx: &Ctx) ->
     let space_focused = space.windows.iter().any(|w| w.is_focused);
     let dimmed = space_focused && !window.is_focused;
     let icon = match (&window.bundle_id, &window.app_name) {
-        (Some(id), name) if !id.is_empty() => image(
-            ImageSrc::BundleIcon { bundle_id: id.clone(), app_name: name.clone() },
-            ICON_SIZE,
-            ICON_SIZE,
-        ),
+        (Some(id), name) if !id.is_empty() => {
+            image(ImageSrc::BundleIcon { bundle_id: id.clone(), app_name: name.clone() }, ICON_SIZE, ICON_SIZE)
+        }
         (_, Some(app)) => image(ImageSrc::AppIcon(app.clone()), ICON_SIZE, ICON_SIZE),
         _ => symbol("questionmark.circle").size(14.0).frame(ICON_SIZE, ICON_SIZE),
     };
@@ -298,7 +296,8 @@ fn badge_view(item: &ScriptItem, cx: &Ctx) -> Node {
     let tint = item.color.map(|c| script::color(c, cx.theme, primary));
     let mut cells = Vec::new();
     if let Some(icon) = &item.icon {
-        cells.push(script::icon_view(icon, script::BarStyle::ICON_SIZE, Weight::Regular).color(tint.unwrap_or(primary)));
+        cells
+            .push(script::icon_view(icon, script::BarStyle::ICON_SIZE, Weight::Regular).color(tint.unwrap_or(primary)));
     }
     if let Some(label) = &item.label {
         let dim = item.color == Some(ScriptItemColor::Secondary);
@@ -466,7 +465,13 @@ mod tests {
             is_focused: focused,
             windows: (0..windows as i64).map(|i| win(i, None, "w", false)).collect(),
         };
-        let spaces = vec![space("B", 1, false), space("T", 1, false), space("A", 1, false), space("X", 0, false), space("Z", 0, true)];
+        let spaces = vec![
+            space("B", 1, false),
+            space("T", 1, false),
+            space("A", 1, false),
+            space("X", 0, false),
+            space("Z", 0, true),
+        ];
         let s = Settings { order: vec!["T".into(), "A".into()], ..settings() };
         let ids = |v: Vec<Space>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(ids(arrange(&spaces, &s)), vec!["T", "A", "B", "Z"]);

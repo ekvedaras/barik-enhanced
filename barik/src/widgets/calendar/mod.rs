@@ -13,8 +13,8 @@ pub(super) mod logic;
 #[cfg(target_os = "macos")]
 pub(super) mod mac;
 
-use logic::MonthInfo;
 use super::meetings::links::{self, MeetingLink};
+use logic::MonthInfo;
 
 const TIME_TICK: Duration = Duration::from_secs(5);
 const EVENTS_TICK: Duration = Duration::from_secs(30);
@@ -322,9 +322,11 @@ impl TimeWidget {
 }
 
 const JOIN: &str = "join";
+/// The bar shortens the inline event down to this to make room, see `bar::compose`.
+const EVENT_MIN_W: f64 = 80.0;
 
 fn bar_content(time: &str, event: Option<Node>, inline: bool, fg: Color) -> Node {
-    let time = text(time).size(13.0).mono_digits();
+    let time = text(time).size(13.0).mono_digits().min_text_w(INF);
     match (event, inline) {
         (Some(e), true) => hstack(8.0, vec![e, time]),
         (Some(e), false) => vstack(0.0, vec![time, e]).align(Align::End),
@@ -346,7 +348,7 @@ fn event_view(e: &NextEvent, urgency: logic::Urgency, cx: &Ctx) -> Node {
     if let Some(link) = &e.link {
         cells.push(symbol(link.service.symbol()).size(10.0).color(fg));
     }
-    cells.push(text(e.text.clone()).size(13.0).mono_digits().color(fg));
+    cells.push(text(e.text.clone()).size(13.0).mono_digits().min_text_w(EVENT_MIN_W).color(fg));
     let mut n = hstack(4.0, cells);
     if urgency == Urgency::Started {
         n = n.pad_edges(2.0, 6.0, 2.0, 6.0).bg(cx.theme.accent, Shape::Capsule);
@@ -606,9 +608,14 @@ mod tests {
             all_day: false,
             link: links::validated_link("https://meet.google.com/abc-defg-hij"),
         };
-        let scene = |u| render(&event_view(&e, u, &cx), &FakeMeasure, Size::new(INF, 30.0), &ScrollOffsets::new(), Color::WHITE);
+        let scene = |u| {
+            render(&event_view(&e, u, &cx), &FakeMeasure, Size::new(INF, 30.0), &ScrollOffsets::new(), Color::WHITE)
+        };
         let started = scene(logic::Urgency::Started);
-        assert!(started.draws.iter().any(|d| matches!(d, Draw::Shape { fill, shape: Shape::Capsule, .. } if *fill == theme.accent)));
+        assert!(started
+            .draws
+            .iter()
+            .any(|d| matches!(d, Draw::Shape { fill, shape: Shape::Capsule, .. } if *fill == theme.accent)));
         assert!(started.draws.iter().any(|d| matches!(d, Draw::Text { color, .. } if *color == Color::BLACK)));
         let soon = scene(logic::Urgency::Soon);
         assert!(soon.draws.iter().any(|d| matches!(d, Draw::Text { color, .. } if *color == theme.accent)));

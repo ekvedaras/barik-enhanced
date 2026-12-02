@@ -3,18 +3,13 @@
 //! configurator window.
 
 use crate::theme::Color;
+use crate::ui::transition::{self, Frames};
 use crate::ui::{
     Action, Align, Animation, Design, Draw, Effect, Font, Hit, ImageSrc, Measure, Rect, Scene, Shape, Size, Weight,
 };
-use objc2_core_graphics::CGContext;
-use crate::ui::transition::{self, Frames};
-use objc2::sel;
-use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
-use objc2_quartz_core::CADisplayLink;
-use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions};
-use std::sync::OnceLock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::sel;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAttributedStringNSExtendedStringDrawing, NSBezierPath, NSColor, NSCompositingOperation, NSEvent, NSFont,
@@ -23,12 +18,15 @@ use objc2_app_kit::{
     NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSStringDrawingOptions, NSTextAlignment, NSView, NSWorkspace,
 };
-use objc2_foundation::{
-    NSAttributedString, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSZeroRect,
-};
+use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions};
+use objc2_core_graphics::CGContext;
+use objc2_foundation::{NSAttributedString, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSZeroRect};
+use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
+use objc2_quartz_core::CADisplayLink;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -483,9 +481,9 @@ fn symbol_image(name: &str, size: f64, weight: Weight) -> Option<Retained<NSImag
         let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
             .and_then(|img| {
                 let sized = NSImageSymbolConfiguration::configurationWithPointSize_weight(size, ns_weight(weight));
-                img.imageWithSymbolConfiguration(
-                    &sized.configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationPreferringMonochrome()),
-                )
+                img.imageWithSymbolConfiguration(&sized.configurationByApplyingConfiguration(
+                    &NSImageSymbolConfiguration::configurationPreferringMonochrome(),
+                ))
             });
         c.insert(key, img.clone());
         img
@@ -717,8 +715,13 @@ fn begin_group(key: &str, rect: Rect, moving: Option<(&Frames, f64)>, drawn: &mu
                         CGContext::translate_ctm(Some(&cg), cur.x - rect.x - px, cur.y - rect.y - py);
                     }
                     // A growing group reveals its new content; one more point keeps strokes whole.
-                    NSBezierPath::bezierPathWithRect(ns_rect(Rect::new(rect.x - 1.0, rect.y - 1.0, cur.w + 2.0, cur.h + 2.0)))
-                        .addClip();
+                    NSBezierPath::bezierPathWithRect(ns_rect(Rect::new(
+                        rect.x - 1.0,
+                        rect.y - 1.0,
+                        cur.w + 2.0,
+                        cur.h + 2.0,
+                    )))
+                    .addClip();
                     cur
                 }
                 None => {
@@ -750,10 +753,11 @@ fn end_group() {
 /// A shape that fills its group (a pill's background) stretches with the group's animated size.
 fn stretched(rect: Rect) -> Rect {
     GROUPS.with(|g| match g.borrow().last() {
-        Some(f) if (f.new.x - rect.x).abs() < 0.5
-            && (f.new.y - rect.y).abs() < 0.5
-            && (f.new.w - rect.w).abs() < 0.5
-            && (f.new.h - rect.h).abs() < 0.5 =>
+        Some(f)
+            if (f.new.x - rect.x).abs() < 0.5
+                && (f.new.y - rect.y).abs() < 0.5
+                && (f.new.w - rect.w).abs() < 0.5
+                && (f.new.h - rect.h).abs() < 0.5 =>
         {
             Rect::new(rect.x, rect.y, f.cur.w, f.cur.h)
         }
@@ -890,9 +894,7 @@ fn begin_effect(r: Rect, effect: Effect) {
     match animation {
         Animation::Pulse if still => {}
         Animation::Pulse => return opacity(&cg, crate::ui::animation::pulse_opacity(t)),
-        Animation::Blink => {
-            return opacity(&cg, if still { 0.4 } else { crate::ui::animation::blink_opacity(t) })
-        }
+        Animation::Blink => return opacity(&cg, if still { 0.4 } else { crate::ui::animation::blink_opacity(t) }),
         _ if still => {}
         Animation::Shake => CGContext::translate_ctm(Some(&cg), crate::ui::animation::shake_offset(t), 0.0),
         Animation::Spin => {
@@ -923,7 +925,6 @@ fn end_effect() {
 thread_local! {
     static LAYER_STACK: Cell<u64> = const { Cell::new(0) };
 }
-
 
 fn draw_image(img: &NSImage, r: Rect, radius: f64) {
     if radius > 0.0 {

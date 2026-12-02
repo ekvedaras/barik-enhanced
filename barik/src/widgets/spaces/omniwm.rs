@@ -66,7 +66,10 @@ pub fn assemble(workspaces_json: &[u8], windows_json: &[u8]) -> Option<(Vec<Spac
         let Some(workspace) = w.workspace.get("rawName").and_then(Value::as_str) else { continue };
         // OmniWM 0.5.x does not emit window titles.
         let title = w.title.or_else(|| app_name.clone()).unwrap_or_else(|| "Window".into());
-        placed.push((workspace.to_owned(), Window { id, title, app_name, bundle_id: None, is_focused: w.is_focused.unwrap_or(false) }));
+        placed.push((
+            workspace.to_owned(),
+            Window { id, title, app_name, bundle_id: None, is_focused: w.is_focused.unwrap_or(false) },
+        ));
     }
     placed.sort_by_key(|(_, w)| w.id);
     let mut spaces = group_windows(spaces, placed);

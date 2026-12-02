@@ -101,7 +101,10 @@ pub enum Shape {
     Rect,
     Rounded(f64),
     /// Separate corner radii on the leading and trailing side, for segments of a joined pill.
-    RoundedSides { leading: f64, trailing: f64 },
+    RoundedSides {
+        leading: f64,
+        trailing: f64,
+    },
     Capsule,
     Circle,
 }
@@ -216,6 +219,8 @@ pub struct TextNode {
     /// 1 truncates on one line; 0 wraps without limit; n wraps to n lines.
     pub lines: u16,
     pub max_w: Option<f64>,
+    /// Narrowest a one-line text truncates to; a text shorter than this keeps its own width.
+    pub min_w: f64,
     pub align: Align,
 }
 
@@ -377,6 +382,7 @@ pub fn text(s: impl Into<String>) -> Node {
         color: None,
         lines: 1,
         max_w: None,
+        min_w: 0.0,
         align: Align::Start,
     }))
 }
@@ -510,6 +516,14 @@ impl Node {
     pub fn lines(mut self, n: u16) -> Node {
         if let Node::Text(t) = &mut self {
             t.lines = n;
+        }
+        self
+    }
+
+    /// Truncates no narrower than `w`; `INF` never truncates.
+    pub fn min_text_w(mut self, w: f64) -> Node {
+        if let Node::Text(t) = &mut self {
+            t.min_w = w;
         }
         self
     }
@@ -684,19 +698,59 @@ pub trait Measure {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
-    Text { rect: Rect, text: String, font: Font, color: Color, lines: u16, align: Align },
-    Symbol { rect: Rect, name: String, size: f64, weight: Weight, color: Color },
-    Image { rect: Rect, src: ImageSrc, radius: f64 },
-    Shape { rect: Rect, shape: Shape, fill: Color, stroke: Option<(Color, f64)> },
-    Chart { rect: Rect, values: Vec<f64>, max: f64, color: Color, fill: bool },
-    Arc { rect: Rect, line_width: f64, start: f64, sweep: f64, color: Color },
+    Text {
+        rect: Rect,
+        text: String,
+        font: Font,
+        color: Color,
+        lines: u16,
+        align: Align,
+    },
+    Symbol {
+        rect: Rect,
+        name: String,
+        size: f64,
+        weight: Weight,
+        color: Color,
+    },
+    Image {
+        rect: Rect,
+        src: ImageSrc,
+        radius: f64,
+    },
+    Shape {
+        rect: Rect,
+        shape: Shape,
+        fill: Color,
+        stroke: Option<(Color, f64)>,
+    },
+    Chart {
+        rect: Rect,
+        values: Vec<f64>,
+        max: f64,
+        color: Color,
+        fill: bool,
+    },
+    Arc {
+        rect: Rect,
+        line_width: f64,
+        start: f64,
+        sweep: f64,
+        color: Color,
+    },
     Clip(Rect),
     Unclip,
     /// Draws up to the matching `EndEffect` with the effect applied around `rect`.
-    BeginEffect { rect: Rect, effect: Effect },
+    BeginEffect {
+        rect: Rect,
+        effect: Effect,
+    },
     EndEffect,
     /// Draws up to the matching `EndGroup` belong to the keyed node laid out at `rect`.
-    BeginGroup { key: String, rect: Rect },
+    BeginGroup {
+        key: String,
+        rect: Rect,
+    },
     EndGroup,
 }
 
@@ -771,8 +825,8 @@ impl Scene {
 pub type ScrollOffsets = HashMap<&'static str, f64>;
 
 pub mod animation;
-pub mod transition;
 mod layout;
+pub mod transition;
 pub use layout::render;
 
 #[cfg(test)]

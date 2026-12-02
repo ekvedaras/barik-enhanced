@@ -322,7 +322,8 @@ mod tests {
 
     #[test]
     fn duplicate_ids_are_made_unique() {
-        let ids: Vec<String> = parse(r#"{"items": [{"id": "a"}, {"id": "a"}, {}]}"#).into_iter().map(|i| i.id).collect();
+        let ids: Vec<String> =
+            parse(r#"{"items": [{"id": "a"}, {"id": "a"}, {}]}"#).into_iter().map(|i| i.id).collect();
         assert_eq!(ids, vec!["a", "a#1", "item-2"]);
     }
 

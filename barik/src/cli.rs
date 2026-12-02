@@ -56,7 +56,9 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, &'static str> {
         ["trigger", ..] => Err("usage: barik trigger <event>"),
         ["reload"] => Ok(Some(Command::Reload)),
         ["zen"] => Ok(Some(Command::Zen(None))),
-        ["zen", state] => ZenState::parse(state).map(|s| Some(Command::Zen(Some(s)))).ok_or("usage: barik zen [on|off]"),
+        ["zen", state] => {
+            ZenState::parse(state).map(|s| Some(Command::Zen(Some(s)))).ok_or("usage: barik zen [on|off]")
+        }
         ["zen", ..] => Err("usage: barik zen [on|off]"),
         _ => Ok(None),
     }
@@ -72,7 +74,10 @@ mod tests {
 
     #[test]
     fn commands() {
-        assert_eq!(parse(&args(&["trigger", "github_prs_change"])), Ok(Some(Command::Trigger("github_prs_change".into()))));
+        assert_eq!(
+            parse(&args(&["trigger", "github_prs_change"])),
+            Ok(Some(Command::Trigger("github_prs_change".into())))
+        );
         assert_eq!(parse(&args(&["reload"])), Ok(Some(Command::Reload)));
         assert_eq!(parse(&args(&["zen"])), Ok(Some(Command::Zen(None))));
         assert_eq!(parse(&args(&["zen", "on"])), Ok(Some(Command::Zen(Some(ZenState::On)))));

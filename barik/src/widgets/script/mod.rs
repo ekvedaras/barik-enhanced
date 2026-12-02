@@ -43,25 +43,30 @@ pub fn create(name: &str, cfg: &Table) -> Box<dyn Widget> {
             Ok(parsed) => items.set(parsed),
             Err(e) => {
                 let text = String::from_utf8_lossy(&data[..data.len().min(200)]).into_owned();
-                eprintln!("barik: [{ID_PREFIX}{name}] bad JSON from {source}, keeping the last items: {e}. Output: {text}");
+                eprintln!(
+                    "barik: [{ID_PREFIX}{name}] bad JSON from {source}, keeping the last items: {e}. Output: {text}"
+                );
             }
         }
     };
     let (source, subscription) = match settings.mode {
         Mode::Stream => {
-            let stream = runner::Stream::start(name.to_owned(), settings.command.clone(), move |line| {
-                receive(line, "stream")
-            });
+            let stream =
+                runner::Stream::start(name.to_owned(), settings.command.clone(), move |line| receive(line, "stream"));
             (Source::Stream(stream), None)
         }
         Mode::Poll => {
             let interval = settings.interval.unwrap_or(Duration::from_secs(365 * 24 * 3600));
             let (n, command) = (name.to_owned(), settings.command.clone());
-            let poller = Poller::spawn(&format!("script-{name}"), move || interval, move || {
-                if let Some(out) = runner::poll(&n, &command) {
-                    receive(&out, "poll");
-                }
-            });
+            let poller = Poller::spawn(
+                &format!("script-{name}"),
+                move || interval,
+                move || {
+                    if let Some(out) = runner::poll(&n, &command) {
+                        receive(&out, "poll");
+                    }
+                },
+            );
             let subscription = (!settings.events.is_empty()).then(|| {
                 let (poker, wanted) = (poller.poker(), settings.events.clone());
                 events::subscribe(move |event| {
@@ -139,7 +144,13 @@ impl Widget for ScriptWidget {
             .into_iter()
             .map(|run| {
                 let last = run.len() - 1;
-                hstack(1.0, run.iter().enumerate().map(|(i, item)| item_view(&self.name, item, i > 0, i < last, &style)).collect())
+                hstack(
+                    1.0,
+                    run.iter()
+                        .enumerate()
+                        .map(|(i, item)| item_view(&self.name, item, i > 0, i < last, &style))
+                        .collect(),
+                )
             })
             .collect();
         bar_item_padded(hstack(BarStyle::PILL_SPACING, runs), cx, 5.0)
@@ -158,7 +169,10 @@ impl Widget for ScriptWidget {
                     let last = run.len() - 1;
                     let node = hstack(
                         1.0,
-                        run.iter().enumerate().map(|(i, item)| item_view(&self.name, item, i > 0, i < last, &style)).collect(),
+                        run.iter()
+                            .enumerate()
+                            .map(|(i, item)| item_view(&self.name, item, i > 0, i < last, &style))
+                            .collect(),
                     );
                     // A bare mark (a group's leading icon) hides without a row.
                     let rows = run.iter().filter(|i| i.label.is_some()).map(overflow_row).collect();
@@ -242,7 +256,9 @@ pub fn icon_view(icon: &Icon, size: f64, weight: Weight) -> Node {
     match icon {
         Icon::Symbol(name) => symbol(name.clone()).size(size).weight(weight),
         Icon::Text(t) => text(t.clone()).size(size).weight(weight),
-        Icon::App { bundle_id } => image(ImageSrc::BundleIcon { bundle_id: bundle_id.clone(), app_name: None }, size + 4.0, size + 4.0),
+        Icon::App { bundle_id } => {
+            image(ImageSrc::BundleIcon { bundle_id: bundle_id.clone(), app_name: None }, size + 4.0, size + 4.0)
+        }
         Icon::File { path } => image(ImageSrc::File(path.clone()), size + 4.0, size + 4.0),
     }
 }
