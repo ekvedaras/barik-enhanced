@@ -155,7 +155,11 @@ mod low_power {
     pub fn set(on: bool, failure: Shared<Option<String>>) {
         std::thread::spawn(move || {
             let mode = if on { "1" } else { "0" };
-            let result = crate::cmd::run("/usr/bin/sudo", &["-n", "/usr/bin/pmset", "-a", "lowpowermode", mode], Duration::from_secs(10));
+            let result = crate::cmd::run(
+                "/usr/bin/sudo",
+                &["-n", "/usr/bin/pmset", "-a", "lowpowermode", mode],
+                Duration::from_secs(10),
+            );
             failure.set(match result {
                 Ok(out) if out.ok() => None,
                 Ok(_) => Some("Needs the pmset sudoers rule".to_owned()),
@@ -178,14 +182,16 @@ fn battery_body(mask: bool, show_percentage: bool, color: Color) -> Node {
     // Proportions of the macOS menu bar battery (`battery.100percent`): a 1.25pt outline,
     // a fill 2.25pt inside it and a half-round terminal.
     if show_percentage || !mask {
-        parts.push(Node::Shape {
-            shape: Shape::Rounded(4.0),
-            fill: Color::CLEAR,
-            stroke: Some((color, 1.25)),
-            w: Some(26.0),
-            h: Some(13.0),
-        }
-        .pad_edges(0.5, 0.0, 0.0, 0.0));
+        parts.push(
+            Node::Shape {
+                shape: Shape::Rounded(4.0),
+                fill: Color::CLEAR,
+                stroke: Some((color, 1.25)),
+                w: Some(26.0),
+                h: Some(13.0),
+            }
+            .pad_edges(0.5, 0.0, 0.0, 0.0),
+        );
         parts.push(shape_at(Shape::RoundedSides { leading: 0.0, trailing: 2.0 }, 27.0, 4.75, 2.0, 4.5, color));
     }
     if show_percentage || mask {
@@ -296,11 +302,8 @@ fn popup_content(b: &BatteryInfo, low_power: bool, failure: Option<&str>) -> Nod
 fn switch(on: bool) -> Node {
     let knob = circle(14.0, Color::WHITE).pad(2.0);
     let track = if on { Color::GREEN } else { Color::WHITE.opacity(0.25) };
-    zstack(vec![capsule(32.0, 18.0, track), knob])
-        .align(if on { Align::End } else { Align::Start })
-        .frame(32.0, 18.0)
+    zstack(vec![capsule(32.0, 18.0, track), knob]).align(if on { Align::End } else { Align::Start }).frame(32.0, 18.0)
 }
-
 
 #[cfg(target_os = "macos")]
 fn read_sources() -> Vec<RawSource> {
@@ -445,11 +448,20 @@ mod tests {
     fn popup_shows_level_source_and_the_low_power_switch() {
         let b = BatteryInfo { level: 50, charging: true, plugged_in: true };
         let sc = scene(&popup_content(&b, false, Some("Needs the pmset sudoers rule")));
-        let texts: Vec<String> =
-            sc.draws.iter().filter_map(|d| if let Draw::Text { text, .. } = d { Some(text.clone()) } else { None }).collect();
+        let texts: Vec<String> = sc
+            .draws
+            .iter()
+            .filter_map(|d| if let Draw::Text { text, .. } = d { Some(text.clone()) } else { None })
+            .collect();
         assert_eq!(
             texts,
-            vec!["Battery", "50%", "Power Source: Power Adapter · Charging", "Low Power Mode", "Needs the pmset sudoers rule"]
+            vec![
+                "Battery",
+                "50%",
+                "Power Source: Power Adapter · Charging",
+                "Low Power Mode",
+                "Needs the pmset sudoers rule"
+            ]
         );
         assert!(sc.hits.iter().any(|h| h.action == Action::Msg(TOGGLE_LOW_POWER, Arg::None)));
     }

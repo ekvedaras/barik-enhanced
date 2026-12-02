@@ -83,10 +83,11 @@ impl Aerospace {
             .map(|w| w.workspace);
         // On an empty workspace `list-windows --focused` exits 1, which would count toward
         // the circuit breaker and pause the widget for a minute.
-        let focused_has_windows =
-            focused_space.as_deref().is_some_and(|f| {
-                windows.iter().any(|w| matches!(w.workspace.as_deref(), None | Some("")) || w.workspace.as_deref() == Some(f))
-            });
+        let focused_has_windows = focused_space.as_deref().is_some_and(|f| {
+            windows
+                .iter()
+                .any(|w| matches!(w.workspace.as_deref(), None | Some("")) || w.workspace.as_deref() == Some(f))
+        });
         let focused_window = if focused_has_windows {
             self.fetch::<AeroWindow>(&["list-windows", "--focused", "--json"])
                 .and_then(|v| v.into_iter().next())
@@ -147,7 +148,9 @@ mod tests {
     fn empty_focused_workspace_skips_the_focused_window_query() {
         let fake = Fake::new(vec![
             Reply::Ok(WORKSPACES),
-            Reply::Ok(r#"[{"window-id":7,"app-name":"Mail","app-bundle-id":"com.apple.mail","window-title":"Inbox","workspace":"2"}]"#),
+            Reply::Ok(
+                r#"[{"window-id":7,"app-name":"Mail","app-bundle-id":"com.apple.mail","window-title":"Inbox","workspace":"2"}]"#,
+            ),
             Reply::Ok(r#"[{"workspace":"1"}]"#),
         ]);
         let mut a = Aerospace { run: Box::new(fake.clone()), breaker: Breaker::default() };

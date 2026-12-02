@@ -6,6 +6,7 @@ pub use imp::*;
 #[cfg(target_os = "macos")]
 mod imp {
     use super::super::VolumeRead;
+    use dispatch2::DispatchQueue;
     use objc2_core_audio::{
         kAudioDevicePropertyMute, kAudioDevicePropertyVolumeScalar, kAudioHardwarePropertyDefaultInputDevice,
         kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
@@ -14,7 +15,6 @@ mod imp {
         AudioObjectPropertyScope, AudioObjectPropertySelector, AudioObjectRemovePropertyListenerBlock,
         AudioObjectSetPropertyData,
     };
-    use dispatch2::DispatchQueue;
     use objc2_core_foundation::{CFDictionary, CFRetained, CFString};
     use objc2_io_kit::{
         io_iterator_t, io_service_t, kIOMainPortDefault, IODisplayGetFloatParameter, IODisplaySetFloatParameter,
@@ -110,9 +110,19 @@ mod imp {
                 let block = block2::RcBlock::as_ptr(&self.device_block);
                 unsafe {
                     if add {
-                        AudioObjectAddPropertyListenerBlock(device, NonNull::from(&addr), Some(DispatchQueue::main()), block);
+                        AudioObjectAddPropertyListenerBlock(
+                            device,
+                            NonNull::from(&addr),
+                            Some(DispatchQueue::main()),
+                            block,
+                        );
                     } else {
-                        AudioObjectRemovePropertyListenerBlock(device, NonNull::from(&addr), Some(DispatchQueue::main()), block);
+                        AudioObjectRemovePropertyListenerBlock(
+                            device,
+                            NonNull::from(&addr),
+                            Some(DispatchQueue::main()),
+                            block,
+                        );
                     }
                 }
             }
@@ -139,7 +149,9 @@ mod imp {
             let device_change = on_change.clone();
             let state = std::rc::Rc::new(std::cell::RefCell::new(ListenState {
                 device: kAudioObjectUnknown,
-                device_block: block2::RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| device_change()),
+                device_block: block2::RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| {
+                    device_change()
+                }),
             }));
             let s = std::rc::Rc::downgrade(&state);
             let system_block = block2::RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| {

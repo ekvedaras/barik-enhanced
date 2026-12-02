@@ -63,7 +63,7 @@ Toggle with `barik zen`, a right click on the clock, or "Zen Mode" in the bar's 
 ### Layout
 
 - When the left section runs into the right one, script items that do not fit hide behind a `+N` pill; clicking it lists them. Spaces drop their window titles first.
-- `notch`: a spacer as wide as the screen's camera notch, 0 elsewhere.
+- `notch`: keeps the camera notch clear. Left items before it end left of the notch, left items after it start right of it, and right items that do not fit right of the notch move left of it. Screens without a notch ignore it.
 - Popups sit centred under their widget on a Liquid Glass surface; Escape or a click on the bar closes them.
 
 ### Smaller changes

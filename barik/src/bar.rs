@@ -36,8 +36,15 @@ pub enum BarView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BarScreen {
     pub width: f64,
-    /// Width of the camera notch, 0 on screens without one.
-    pub notch_width: f64,
+    /// None on screens without a camera notch.
+    pub notch: Option<Notch>,
+}
+
+/// Where the camera notch covers the bar, in points from the screen's left edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Notch {
+    pub start: f64,
+    pub end: f64,
 }
 
 /// A composed bar and the popup rows of what its `+N` pill hides, each with its widget's index.
@@ -63,6 +70,10 @@ const BADGE_RESERVE: f64 = 48.0;
 /// Swift `MenuBarView`: items before the first spacer/divider are the left section;
 /// the rest, then time items, banner and gear, are pinned right. The left section yields
 /// to the right one: script pieces that do not fit hide behind a `+N` pill.
+///
+/// A `notch` item keeps the camera notch clear: left items before it end left of the notch,
+/// left items after it start right of it, and right items that do not fit right of the notch
+/// move left of it.
 #[allow(clippy::too_many_arguments)]
 pub fn compose(
     config: &Config,
@@ -76,6 +87,8 @@ pub fn compose(
     let spacing = config.foreground.spacing;
     let bar_h = config.foreground.resolved_height().max(1.0);
     let mut left: Vec<(usize, BarView)> = Vec::new();
+    let mut left_after_notch = None;
+    let mut notch_marked = false;
     let mut right = Vec::new();
     let mut time = Vec::new();
     let mut split = false;
@@ -89,7 +102,13 @@ pub fn compose(
             }
             ("spacer", _) => Node::Spacer(8.0),
             ("divider", _) => capsule(2.0, 15.0, theme.active),
-            ("notch", _) => Node::Empty.width(screen.notch_width),
+            ("notch", _) => {
+                notch_marked = true;
+                if !split {
+                    left_after_notch = Some(left.len());
+                }
+                continue;
+            }
             ("system-banner", _) => {
                 banner_shown = true;
                 banner_view(banner)
@@ -130,60 +149,128 @@ pub fn compose(
             .pad_edges(0.0, 8.0, 0.0, 0.0),
     );
     let measure = |n: &Node, w: f64| render(n, m, Size::new(w, bar_h), &ScrollOffsets::new(), Color::WHITE).size.w;
-    let right_w = measure(&hstack(spacing, pinned.clone()), INF);
-    let room = screen.width - config.foreground.horizontal_padding - reservation - right_w - spacing;
+    let hp = config.foreground.horizontal_padding;
+    let notch = screen.notch.filter(|_| notch_marked);
+    let widths: Vec<f64> = pinned.iter().map(|n| measure(n, INF)).collect();
+    let (right_node, right_start) = right_section(pinned, &widths, screen.width - reservation, notch, spacing);
+    let room = right_start - spacing - hp;
 
-    let (left_nodes, hidden) = fit_left(left, room, spacing, &measure);
-    let mut left_nodes = left_nodes;
-    let listed = hidden.len();
-    if listed > 0 {
-        left_nodes.push(overflow_badge(listed, bar_h, theme));
+    let mut segments = vec![LeftSegment { items: left, start: 0.0, end: room }];
+    if let Some(n) = notch {
+        let after_start = n.end + spacing - hp;
+        let before = &mut segments[0];
+        before.end = before.end.min(n.start - spacing - hp);
+        if let Some(at) = left_after_notch.filter(|_| after_start < room) {
+            let after = before.items.split_off(at);
+            segments.push(LeftSegment { items: after, start: after_start, end: room });
+        }
     }
-    let mut row = vec![hstack(spacing, left_nodes).clip(), spacer()];
-    row.push(hstack(spacing, pinned));
-    let node = hstack(0.0, row)
+
+    let mut hiding = false;
+    let mut hidden = Vec::new();
+    let mut badge_in = None;
+    let mut fitted: Vec<(Vec<Node>, f64)> = Vec::new();
+    for (i, segment) in segments.into_iter().enumerate() {
+        let was_hiding = hiding;
+        let start = segment.start;
+        let (nodes, rows) = fit_segment(segment, spacing, &mut hiding, &measure);
+        if hiding && !was_hiding {
+            badge_in = Some(i);
+        }
+        hidden.extend(rows);
+        fitted.push((nodes, start));
+    }
+    if let Some(i) = badge_in.filter(|_| !hidden.is_empty()) {
+        fitted[i].0.push(overflow_badge(hidden.len(), bar_h, theme));
+    }
+    let left_node = match fitted.len() {
+        1 => hstack(spacing, fitted.pop().unwrap().0),
+        _ => {
+            let (after, after_start) = fitted.pop().unwrap();
+            let (before, _) = fitted.pop().unwrap();
+            hstack(
+                0.0,
+                vec![
+                    hstack(spacing, before).frame_spec(FrameSpec {
+                        w: Some(after_start),
+                        align_h: Align::Start,
+                        ..Default::default()
+                    }),
+                    hstack(spacing, after),
+                ],
+            )
+        }
+    };
+    let node = hstack(0.0, vec![left_node.clip(), spacer(), right_node])
         .fill_h()
         .height(bar_h)
-        .pad_edges(0.0, config.foreground.horizontal_padding, 0.0, reservation)
+        .pad_edges(0.0, hp, 0.0, reservation)
         .fg(theme.foreground_outside);
     Composed { node, hidden }
 }
 
-/// Lays out the left section within `room`: whole widgets always show (a widget that can
-/// shrink, like spaces dropping window titles, gets the room left), pieces that end past
-/// the room left for the `+N` pill hide from the first that does not fit.
-fn fit_left(
-    left: Vec<(usize, BarView)>,
-    room: f64,
+/// The pinned right section, ending at `end`, and its left edge. With a notch, the items that do
+/// not fit between the notch and `end` move left of the notch, in order.
+fn right_section(pinned: Vec<Node>, widths: &[f64], end: f64, notch: Option<Notch>, spacing: f64) -> (Node, f64) {
+    let span = |ws: &[f64]| if ws.is_empty() { 0.0 } else { ws.iter().sum::<f64>() + spacing * (ws.len() - 1) as f64 };
+    let all = span(widths);
+    let Some(notch) = notch.filter(|n| end - all < n.end + spacing) else {
+        return (hstack(spacing, pinned), end - all);
+    };
+    let first_right =
+        (0..=widths.len()).find(|&i| end - span(&widths[i..]) >= notch.end + spacing).unwrap_or(widths.len());
+    let right_start = end - span(&widths[first_right..]);
+    let left_end = notch.start - spacing;
+    let mut right = pinned;
+    let left: Vec<Node> = right.drain(..first_right).collect();
+    let node =
+        hstack(0.0, vec![hstack(spacing, left), Node::Empty.width(right_start - left_end), hstack(spacing, right)]);
+    (node, left_end - span(&widths[..first_right]))
+}
+
+/// A run of the left section's items and the span they get, in points from the section's start.
+struct LeftSegment {
+    items: Vec<(usize, BarView)>,
+    start: f64,
+    end: f64,
+}
+
+/// Lays out part of the left section within its span: whole widgets always show (a widget that can
+/// shrink, like spaces dropping window titles, gets the room the whole widgets after it leave),
+/// pieces that end past the room left for the `+N` pill hide from the first that does not fit,
+/// here and in every later part.
+fn fit_segment(
+    LeftSegment { items, start, end }: LeftSegment,
     spacing: f64,
+    hiding: &mut bool,
     measure: &dyn Fn(&Node, f64) -> f64,
 ) -> (Vec<Node>, Vec<(usize, Node)>) {
-    let natural: f64 = left
-        .iter()
-        .map(|(_, v)| match v {
-            BarView::Whole(n) => measure(n, INF) + spacing,
-            BarView::Parts(parts) => parts.iter().map(|p| measure(&p.node, INF) + spacing).sum(),
-        })
-        .sum::<f64>()
-        - spacing;
-    let overflowing = natural > room;
-    let limit = if overflowing { room - BADGE_RESERVE - spacing } else { room };
+    let natural_of = |v: &BarView| match v {
+        BarView::Whole(n) => measure(n, INF) + spacing,
+        BarView::Parts(parts) => parts.iter().map(|p| measure(&p.node, INF) + spacing).sum(),
+    };
+    let room = end - start;
+    let natural: f64 = items.iter().map(|(_, v)| natural_of(v)).sum::<f64>() - spacing;
+    let limit = if natural > room { room - BADGE_RESERVE - spacing } else { room };
+    let mut wholes_after = vec![0.0; items.len() + 1];
+    for (i, (_, v)) in items.iter().enumerate().rev() {
+        wholes_after[i] = wholes_after[i + 1] + if matches!(v, BarView::Whole(_)) { natural_of(v) } else { 0.0 };
+    }
     let mut x = 0.0;
-    let mut hiding = false;
     let mut nodes = Vec::new();
     let mut hidden = Vec::new();
-    for (idx, view) in left {
+    for (i, (idx, view)) in items.into_iter().enumerate() {
+        let edge = limit - wholes_after[i + 1];
         match view {
             BarView::Whole(n) => {
-                let w = measure(&n, (limit - x).max(0.0));
-                x += w + spacing;
+                x += measure(&n, (edge - x).max(0.0)) + spacing;
                 nodes.push(n);
             }
             BarView::Parts(parts) => {
                 for p in parts {
                     let w = measure(&p.node, INF);
-                    if hiding || x + w > limit {
-                        hiding = true;
+                    if *hiding || x + w > edge {
+                        *hiding = true;
                         hidden.extend(p.rows.into_iter().map(|r| (idx, r.scope(idx))));
                     } else {
                         x += w + spacing;
@@ -230,7 +317,11 @@ pub fn popup_placement(screen: Rect, anchor_x: f64, bar_h: f64, at_bottom: bool,
 
 /// The `+N` popup: one row per hidden item.
 pub fn overflow_popup(rows: &[(usize, Node)]) -> Node {
-    vstack(2.0, rows.iter().map(|(_, r)| r.clone()).collect()).align(Align::Start).pad(10.0).min_w(220.0).fg(Color::WHITE)
+    vstack(2.0, rows.iter().map(|(_, r)| r.clone()).collect())
+        .align(Align::Start)
+        .pad(10.0)
+        .min_w(220.0)
+        .fg(Color::WHITE)
 }
 
 fn banner_button(content: Node, color: Color) -> Node {
@@ -446,7 +537,6 @@ pub fn changelog_popup() -> Node {
     .width(500.0)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,7 +560,7 @@ mod tests {
         let views: Vec<(usize, &WidgetItem, BarView)> =
             items.iter().enumerate().map(|(i, it)| (i, it, BarView::Whole(text(&it.id).popup_on_tap()))).collect();
         let theme = Theme::new(true);
-        let screen = BarScreen { width: 2000.0, notch_width: 0.0 };
+        let screen = BarScreen { width: 2000.0, notch: None };
         let node = compose(&config, &views, &Banner::default(), &theme, 25.0, screen, &FakeMeasure).node;
         let scene = render(&node, &FakeMeasure, Size::new(2000.0, 55.0), &Default::default(), Color::WHITE);
         assert_eq!(scopes_in_order(&scene), vec![0, 3, 4, 1]);
@@ -491,12 +581,18 @@ mod tests {
     }
 
     fn texts(scene: &Scene) -> Vec<String> {
-        scene.draws.iter().filter_map(|d| if let Draw::Text { text, .. } = d { Some(text.clone()) } else { None }).collect()
+        scene
+            .draws
+            .iter()
+            .filter_map(|d| if let Draw::Text { text, .. } = d { Some(text.clone()) } else { None })
+            .collect()
     }
 
     #[test]
     fn script_pieces_that_do_not_fit_hide_behind_a_counted_pill() {
-        let config = Config::parse("[widgets]\ndisplayed = []\n[experimental.foreground]\nspacing = 10\nhorizontal-padding = 0").unwrap();
+        let config =
+            Config::parse("[widgets]\ndisplayed = []\n[experimental.foreground]\nspacing = 10\nhorizontal-padding = 0")
+                .unwrap();
         let ids = ["default.spaces", "script.a", "spacer", "default.battery"];
         let items: Vec<WidgetItem> = ids.iter().enumerate().map(|(i, id)| item(id, i)).collect();
         let views = vec![
@@ -507,7 +603,7 @@ mod tests {
         ];
         let theme = Theme::new(true);
         let compose_at = |w: f64| {
-            compose(&config, &views, &Banner::default(), &theme, 0.0, BarScreen { width: w, notch_width: 0.0 }, &FakeMeasure)
+            compose(&config, &views, &Banner::default(), &theme, 0.0, BarScreen { width: w, notch: None }, &FakeMeasure)
         };
         // Everything fits: 200 + 4 x (100 + 10) on the left, battery and gear on the right.
         let roomy = compose_at(1200.0);
@@ -515,23 +611,130 @@ mod tests {
         // 700 wide: right is battery 100 + banner 0 + gear 20 with spacing, room for the left ~560,
         // minus the pill's 48 + 10: spaces and two pieces fit.
         let tight = compose_at(700.0);
-        let shown = texts(&render(&tight.node, &FakeMeasure, Size::new(700.0, 24.0), &Default::default(), Color::WHITE));
+        let shown =
+            texts(&render(&tight.node, &FakeMeasure, Size::new(700.0, 24.0), &Default::default(), Color::WHITE));
         assert!(shown.contains(&"two".to_string()) && !shown.contains(&"three".to_string()));
         assert!(shown.contains(&"+2".to_string()));
         assert_eq!(tight.hidden.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1, 1]);
     }
 
+    fn notched_bar(ids: &[&str], views: Vec<BarView>, width: f64) -> (Composed, Scene) {
+        let config =
+            Config::parse("[widgets]\ndisplayed = []\n[experimental.foreground]\nspacing = 10\nhorizontal-padding = 0")
+                .unwrap();
+        let items: Vec<WidgetItem> = ids.iter().enumerate().map(|(i, id)| item(id, i)).collect();
+        let views: Vec<(usize, &WidgetItem, BarView)> =
+            views.into_iter().enumerate().map(|(i, v)| (i, &items[i], v)).collect();
+        let notch = Notch { start: width / 2.0 - 100.0, end: width / 2.0 + 100.0 };
+        let screen = BarScreen { width, notch: Some(notch) };
+        let composed = compose(&config, &views, &Banner::default(), &Theme::new(true), 0.0, screen, &FakeMeasure);
+        let scene = render(&composed.node, &FakeMeasure, Size::new(width, 24.0), &Default::default(), Color::WHITE);
+        (composed, scene)
+    }
+
+    fn whole(label: &str, w: f64) -> BarView {
+        BarView::Whole(text(label).width(w).popup_on_tap())
+    }
+
+    fn span_of(scene: &Scene, scope: usize) -> (f64, f64) {
+        let r = scene.hits.iter().find(|h| h.scope == Some(scope)).unwrap().rect;
+        (r.x, r.x + r.w)
+    }
+
+    fn clear_of_notch(span: (f64, f64), width: f64) -> bool {
+        span.1 <= width / 2.0 - 100.0 || span.0 >= width / 2.0 + 100.0
+    }
+
     #[test]
-    fn notch_reserves_its_width_on_screens_that_have_one() {
+    fn left_items_around_the_notch_marker_sit_on_either_side_of_the_notch() {
+        let ids = ["a", "notch", "b", "spacer", "c"];
+        let views = vec![
+            whole("a", 100.0),
+            BarView::Whole(Node::Empty),
+            whole("b", 100.0),
+            BarView::Whole(Node::Empty),
+            whole("c", 100.0),
+        ];
+        let (_, scene) = notched_bar(&ids, views, 1500.0);
+        assert_eq!(span_of(&scene, 0), (0.0, 100.0));
+        assert_eq!(span_of(&scene, 2).0, 850.0 + 10.0);
+    }
+
+    #[test]
+    fn script_pieces_hide_before_the_notch_and_the_pill_stays_left_of_it() {
+        let ids = ["default.spaces", "script.a", "notch", "spacer", "default.battery"];
+        let views = vec![
+            whole("spaces", 400.0),
+            parts(&["one", "two", "three", "four"]),
+            BarView::Whole(Node::Empty),
+            BarView::Whole(Node::Empty),
+            whole("battery", 100.0),
+        ];
+        let (composed, scene) = notched_bar(&ids, views, 1500.0);
+        // Left of the notch (650): spaces 400, then the pill's 48 + 10: one piece fits.
+        assert_eq!(composed.hidden.len(), 3);
+        let shown = texts(&scene);
+        assert!(shown.contains(&"one".to_string()) && !shown.contains(&"two".to_string()));
+        let pill = scene.hits.iter().find(|h| matches!(h.action, Action::Msg(msg::OVERFLOW, _)));
+        assert!(pill.unwrap().rect.x + pill.unwrap().rect.w <= 650.0);
+    }
+
+    #[test]
+    fn right_items_that_do_not_fit_right_of_the_notch_move_left_of_it() {
+        let ids = ["default.spaces", "notch", "spacer", "x", "y", "z"];
+        let views = vec![
+            whole("spaces", 200.0),
+            BarView::Whole(Node::Empty),
+            BarView::Whole(Node::Empty),
+            whole("x", 200.0),
+            whole("y", 200.0),
+            whole("z", 200.0),
+        ];
+        let (_, scene) = notched_bar(&ids, views, 1500.0);
+        for scope in [0, 3, 4, 5] {
+            assert!(clear_of_notch(span_of(&scene, scope), 1500.0), "{scope} at {:?}", span_of(&scene, scope));
+        }
+        // Right of the notch (860 to 1500) holds y, z and the gear; x moves left of it.
+        assert_eq!(span_of(&scene, 3), (440.0, 640.0));
+        assert!(span_of(&scene, 4).0 >= 860.0);
+        let gear = scene.hits.iter().find(|h| h.action == Action::App(AppAction::ShowSettings)).unwrap();
+        assert!(gear.rect.x + gear.rect.w <= 1500.0 + 0.5);
+    }
+
+    #[test]
+    fn widgets_after_hidden_pieces_keep_their_room_and_push_nothing_off_screen() {
+        let config =
+            Config::parse("[widgets]\ndisplayed = []\n[experimental.foreground]\nspacing = 10\nhorizontal-padding = 0")
+                .unwrap();
+        let ids = ["default.spaces", "script.a", "default.x", "spacer", "default.battery"];
+        let items: Vec<WidgetItem> = ids.iter().enumerate().map(|(i, id)| item(id, i)).collect();
+        let views = vec![
+            (0, &items[0], whole("spaces", 200.0)),
+            (1, &items[1], parts(&["one", "two", "three", "four"])),
+            (2, &items[2], whole("x", 150.0)),
+            (3, &items[3], BarView::Whole(Node::Empty)),
+            (4, &items[4], whole("battery", 100.0)),
+        ];
+        let screen = BarScreen { width: 700.0, notch: None };
+        let composed = compose(&config, &views, &Banner::default(), &Theme::new(true), 0.0, screen, &FakeMeasure);
+        let scene = render(&composed.node, &FakeMeasure, Size::new(700.0, 24.0), &Default::default(), Color::WHITE);
+        let x = span_of(&scene, 2);
+        assert_eq!(x.1 - x.0, 150.0);
+        assert!(x.1 <= span_of(&scene, 4).0);
+        let gear = scene.hits.iter().find(|h| h.action == Action::App(AppAction::ShowSettings)).unwrap();
+        assert!(gear.rect.x + gear.rect.w <= 700.0 + 0.5);
+    }
+
+    #[test]
+    fn notch_marker_takes_no_room_on_screens_without_a_notch() {
         let config = Config::default();
         let items = [item("notch", 0), item("default.spaces", 1)];
-        let views = vec![(0, &items[0], BarView::Whole(Node::Empty)), (1, &items[1], BarView::Whole(text("x").popup_on_tap()))];
-        let theme = Theme::new(true);
-        let screen = BarScreen { width: 1500.0, notch_width: 200.0 };
-        let node = compose(&config, &views, &Banner::default(), &theme, 0.0, screen, &FakeMeasure).node;
+        let views =
+            vec![(0, &items[0], BarView::Whole(Node::Empty)), (1, &items[1], BarView::Whole(text("x").popup_on_tap()))];
+        let screen = BarScreen { width: 1500.0, notch: None };
+        let node = compose(&config, &views, &Banner::default(), &Theme::new(true), 0.0, screen, &FakeMeasure).node;
         let scene = render(&node, &FakeMeasure, Size::new(1500.0, 24.0), &Default::default(), Color::WHITE);
-        let x = scene.hits.iter().find(|h| h.scope == Some(1)).unwrap().rect.x;
-        assert_eq!(x, config.foreground.horizontal_padding + 200.0 + config.foreground.spacing);
+        assert_eq!(span_of(&scene, 1).0, config.foreground.horizontal_padding);
     }
 
     #[test]

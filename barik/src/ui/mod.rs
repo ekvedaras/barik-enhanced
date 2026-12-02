@@ -101,7 +101,10 @@ pub enum Shape {
     Rect,
     Rounded(f64),
     /// Separate corner radii on the leading and trailing side, for segments of a joined pill.
-    RoundedSides { leading: f64, trailing: f64 },
+    RoundedSides {
+        leading: f64,
+        trailing: f64,
+    },
     Capsule,
     Circle,
 }
@@ -684,19 +687,59 @@ pub trait Measure {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
-    Text { rect: Rect, text: String, font: Font, color: Color, lines: u16, align: Align },
-    Symbol { rect: Rect, name: String, size: f64, weight: Weight, color: Color },
-    Image { rect: Rect, src: ImageSrc, radius: f64 },
-    Shape { rect: Rect, shape: Shape, fill: Color, stroke: Option<(Color, f64)> },
-    Chart { rect: Rect, values: Vec<f64>, max: f64, color: Color, fill: bool },
-    Arc { rect: Rect, line_width: f64, start: f64, sweep: f64, color: Color },
+    Text {
+        rect: Rect,
+        text: String,
+        font: Font,
+        color: Color,
+        lines: u16,
+        align: Align,
+    },
+    Symbol {
+        rect: Rect,
+        name: String,
+        size: f64,
+        weight: Weight,
+        color: Color,
+    },
+    Image {
+        rect: Rect,
+        src: ImageSrc,
+        radius: f64,
+    },
+    Shape {
+        rect: Rect,
+        shape: Shape,
+        fill: Color,
+        stroke: Option<(Color, f64)>,
+    },
+    Chart {
+        rect: Rect,
+        values: Vec<f64>,
+        max: f64,
+        color: Color,
+        fill: bool,
+    },
+    Arc {
+        rect: Rect,
+        line_width: f64,
+        start: f64,
+        sweep: f64,
+        color: Color,
+    },
     Clip(Rect),
     Unclip,
     /// Draws up to the matching `EndEffect` with the effect applied around `rect`.
-    BeginEffect { rect: Rect, effect: Effect },
+    BeginEffect {
+        rect: Rect,
+        effect: Effect,
+    },
     EndEffect,
     /// Draws up to the matching `EndGroup` belong to the keyed node laid out at `rect`.
-    BeginGroup { key: String, rect: Rect },
+    BeginGroup {
+        key: String,
+        rect: Rect,
+    },
     EndGroup,
 }
 
@@ -771,8 +814,8 @@ impl Scene {
 pub type ScrollOffsets = HashMap<&'static str, f64>;
 
 pub mod animation;
-pub mod transition;
 mod layout;
+pub mod transition;
 pub use layout::render;
 
 #[cfg(test)]

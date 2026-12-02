@@ -14,11 +14,11 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAutoresizingMaskOptions, NSAlert, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy,
-    NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor, NSImage, NSPanel, NSScreen,
-    NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDidResignKeyNotification, NSWindowStyleMask, NSWorkspace,
-    NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
-    NSWorkspaceSessionDidBecomeActiveNotification,
+    NSAlert, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSApplicationActivationPolicy, NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSColor, NSImage, NSPanel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDidResignKeyNotification, NSWindowStyleMask, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
 };
 use objc2_core_graphics::{CGAffineTransformMakeScale, CGImage, CGWindowLevelForKey, CGWindowLevelKey};
 use objc2_core_image::{CIContext, CIImage};
@@ -83,7 +83,7 @@ struct ScreenPanels {
     background_view: Retained<NSView>,
     /// (wallpaper url, blur index, screen size) the background image was rendered for.
     background_key: Option<String>,
-    notch_width: f64,
+    notch: Option<bar::Notch>,
     /// Popup rows of what this bar's `+N` pill hides.
     overflow: Vec<(usize, Node)>,
 }
@@ -225,7 +225,9 @@ fn make_panel(mtm: MainThreadMarker, frame: NSRect, level: isize) -> Retained<NS
 /// The popup's background: Liquid Glass where AppKit has it (macOS 26), a dark material before.
 fn popup_surface(mtm: MainThreadMarker, content: &CanvasView, frame: NSRect) -> Retained<NSView> {
     const RADIUS: f64 = 22.0;
-    content.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    content.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
     if objc2::runtime::AnyClass::get(c"NSGlassEffectView").is_some() {
         let glass = objc2_app_kit::NSGlassEffectView::new(mtm);
         glass.setFrame(frame);
@@ -335,8 +337,11 @@ impl App {
             }
         };
         let mut theme = Theme::new(dark);
-        if let Some(accent) = NSColor::controlAccentColor().colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace()) {
-            theme.accent = crate::theme::rgba(accent.redComponent(), accent.greenComponent(), accent.blueComponent(), 1.0);
+        if let Some(accent) =
+            NSColor::controlAccentColor().colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
+        {
+            theme.accent =
+                crate::theme::rgba(accent.redComponent(), accent.greenComponent(), accent.blueComponent(), 1.0);
         }
         theme
     }
@@ -451,13 +456,13 @@ impl App {
                     background,
                     background_view,
                     background_key: None,
-                    notch_width: 0.0,
+                    notch: None,
                     overflow: Vec::new(),
                 });
             }
             let config = self.config.clone();
             let s = &mut self.screens[i];
-            s.notch_width = notch_width(screen);
+            s.notch = notch(screen);
             // Re-apply frame and level every time: sleep/wake and crashes of
             // other apps can leave panels in a corrupted state.
             s.bar.setFrame_display(bar_frame, true);
@@ -500,7 +505,7 @@ impl App {
         let reservation = self.config.trailing_reservation(narrowest);
         for s in &mut self.screens {
             let size = s.bar_view.frame().size;
-            let screen = bar::BarScreen { width: size.width, notch_width: s.notch_width };
+            let screen = bar::BarScreen { width: size.width, notch: s.notch };
             let composed = bar::compose(&self.config, &views, &banner, &theme, reservation, screen, &AppKitMeasure);
             s.overflow = composed.hidden;
             let node = composed.node;
@@ -807,7 +812,6 @@ pub fn close_popup() {
     with_app(App::close_popup);
 }
 
-
 pub fn app_action(action: AppAction, anchor: Option<Rect>) {
     with_app(move |app| app.app_action(action, anchor));
 }
@@ -1043,9 +1047,12 @@ fn observe_system(popup_panel: &PopupPanel) -> Vec<Retained<ProtocolObject<dyn N
     });
     let distributed = NSDistributedNotificationCenter::defaultCenter();
     observe(&distributed, &NSString::from_str("AppleInterfaceThemeChangedNotification"), None, crate::sys::invalidate);
-    observe(&distributed, &NSString::from_str("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), None, || {
-        crate::events::publish(crate::events::INPUT_SOURCE_CHANGED)
-    });
+    observe(
+        &distributed,
+        &NSString::from_str("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"),
+        None,
+        || crate::events::publish(crate::events::INPUT_SOURCE_CHANGED),
+    );
     observe(&distributed, &NSString::from_str(crate::cli::RELOAD), None, || {
         eprintln!("barik: reload requested");
         with_app(App::reload);
@@ -1084,13 +1091,14 @@ fn observe_system(popup_panel: &PopupPanel) -> Vec<Retained<ProtocolObject<dyn N
 
 const ZEN_DEFAULTS_KEY: &str = "zenMode";
 
-/// Width of the camera notch, 0 on screens without one.
-fn notch_width(screen: &NSScreen) -> f64 {
+/// The camera notch's span, None on screens without one.
+fn notch(screen: &NSScreen) -> Option<bar::Notch> {
     let (left, right) = (screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
     if left.size.width <= 0.0 || right.size.width <= 0.0 {
-        return 0.0;
+        return None;
     }
-    (screen.frame().size.width - left.size.width - right.size.width).max(0.0)
+    let notch = bar::Notch { start: left.size.width, end: screen.frame().size.width - right.size.width };
+    (notch.end > notch.start).then_some(notch)
 }
 
 fn shown_config(file_config: &Config, zen: bool) -> Config {

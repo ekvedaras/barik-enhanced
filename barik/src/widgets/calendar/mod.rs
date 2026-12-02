@@ -13,8 +13,8 @@ pub(super) mod logic;
 #[cfg(target_os = "macos")]
 pub(super) mod mac;
 
-use logic::MonthInfo;
 use super::meetings::links::{self, MeetingLink};
+use logic::MonthInfo;
 
 const TIME_TICK: Duration = Duration::from_secs(5);
 const EVENTS_TICK: Duration = Duration::from_secs(30);
@@ -606,9 +606,14 @@ mod tests {
             all_day: false,
             link: links::validated_link("https://meet.google.com/abc-defg-hij"),
         };
-        let scene = |u| render(&event_view(&e, u, &cx), &FakeMeasure, Size::new(INF, 30.0), &ScrollOffsets::new(), Color::WHITE);
+        let scene = |u| {
+            render(&event_view(&e, u, &cx), &FakeMeasure, Size::new(INF, 30.0), &ScrollOffsets::new(), Color::WHITE)
+        };
         let started = scene(logic::Urgency::Started);
-        assert!(started.draws.iter().any(|d| matches!(d, Draw::Shape { fill, shape: Shape::Capsule, .. } if *fill == theme.accent)));
+        assert!(started
+            .draws
+            .iter()
+            .any(|d| matches!(d, Draw::Shape { fill, shape: Shape::Capsule, .. } if *fill == theme.accent)));
         assert!(started.draws.iter().any(|d| matches!(d, Draw::Text { color, .. } if *color == Color::BLACK)));
         let soon = scene(logic::Urgency::Soon);
         assert!(soon.draws.iter().any(|d| matches!(d, Draw::Text { color, .. } if *color == theme.accent)));

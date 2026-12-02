@@ -98,13 +98,7 @@ pub fn removed_groups(old: &Scene, new: &Frames) -> Vec<Removed> {
 /// A group's frame during the transition at eased progress `p`, in absolute coordinates.
 /// `parent` is the enclosing group's (new frame, current frame). A group moves with its
 /// parent and, inside it, from its old offset to its new one. `None`: the group is new.
-pub fn current(
-    key: &str,
-    new_rect: Rect,
-    parent: Option<(&str, Rect, Rect)>,
-    from: &Frames,
-    p: f64,
-) -> Option<Rect> {
+pub fn current(key: &str, new_rect: Rect, parent: Option<(&str, Rect, Rect)>, from: &Frames, p: f64) -> Option<Rect> {
     let (old_rect, old_parent) = from.0.get(key)?;
     let (old_origin, new_origin, cur_origin) = match (parent, old_parent) {
         (Some((pk, pn, pc)), Some(op)) if op == pk => {
@@ -129,7 +123,13 @@ mod tests {
     use crate::ui::*;
 
     fn scene(node: &Node) -> Scene {
-        render(node, &crate::ui::tests::FakeMeasure, Size::new(400.0, 20.0), &ScrollOffsets::new(), crate::theme::Color::WHITE)
+        render(
+            node,
+            &crate::ui::tests::FakeMeasure,
+            Size::new(400.0, 20.0),
+            &ScrollOffsets::new(),
+            crate::theme::Color::WHITE,
+        )
     }
 
     fn row(titles: &[&str]) -> Node {
@@ -159,7 +159,14 @@ mod tests {
     fn a_child_moves_with_its_parent() {
         let old = Frames::of(&scene(&hstack(0.0, vec![text("x").keyed("child")]).keyed("parent")));
         // The parent is drawn 10pt right of its new place, the child keeps its offset.
-        let cur = current("child", Rect::new(0.0, 0.0, 7.0, 15.6), Some(("parent", Rect::new(0.0, 0.0, 7.0, 15.6), Rect::new(10.0, 0.0, 7.0, 15.6))), &old, 0.3).unwrap();
+        let cur = current(
+            "child",
+            Rect::new(0.0, 0.0, 7.0, 15.6),
+            Some(("parent", Rect::new(0.0, 0.0, 7.0, 15.6), Rect::new(10.0, 0.0, 7.0, 15.6))),
+            &old,
+            0.3,
+        )
+        .unwrap();
         assert_eq!(cur.x, 10.0);
     }
 
